@@ -25,7 +25,7 @@ import {
   formatTemp,
 } from "@/lib/format";
 import { wasPlantDeleted } from "@/lib/handoff";
-import { STATUS_LABEL, hasRange, type DayAverage } from "@/lib/observation";
+import { STATUS_LABEL, dateKeyDaysAgo, hasRange, type DayAverage } from "@/lib/observation";
 import {
   EARLY_WARN_COUNT,
   EARLY_WINDOW_DAYS,
@@ -535,14 +535,17 @@ function journalRows(
         value: o.avg_humidity === null ? "-" : formatHumidity(o.avg_humidity),
         alert: outside(o.avg_humidity, plant?.humidity_min ?? null, plant?.humidity_max ?? null),
       },
-      o.status === "good" ? (
-        o.ai_comment
-      ) : (
-        <>
-          <StatusText className="text-[13px]">{STATUS_LABEL[o.status]}</StatusText>{" "}
-          {o.ai_comment}
-        </>
-      ),
+      <>
+        {o.status === "good" ? (
+          o.ai_comment
+        ) : (
+          <>
+            <StatusText className="text-[13px]">{STATUS_LABEL[o.status]}</StatusText>{" "}
+            {o.ai_comment}
+          </>
+        )}
+        <Evidence observation={o} />
+      </>,
     ],
   }));
 
@@ -569,6 +572,32 @@ function journalRows(
     key: row.key,
     cells: row.cells,
   }));
+}
+
+/**
+ * 관찰 판정의 근거 한 줄. "근거 · 어제 사진 ↔ 오늘 사진 · 측정 144건 · 연속 이탈 0일"
+ * 근거를 남기기 전에 만든 일지는 칸이 비어 있고, 그때는 줄을 숨긴다.
+ */
+function Evidence({ observation: o }: { observation: DailyObservation }) {
+  if (o.reading_count == null && o.streak == null) return null;
+
+  let photos: string;
+  if (!o.photo_url) {
+    photos = "사진 없음";
+  } else if (!o.prev_date) {
+    photos = "오늘 사진만";
+  } else {
+    // 하루 전이면 "어제", 사이에 사진이 빠진 날이 있으면 날짜로 적는다
+    const dayBefore = dateKeyDaysAgo(1, new Date(`${o.date}T00:00:00Z`));
+    const previous = o.prev_date === dayBefore ? "어제" : formatShortDate(o.prev_date);
+    photos = `${previous} 사진 ↔ 오늘 사진`;
+  }
+
+  return (
+    <span className="mt-1 block text-xs text-soft">
+      {["근거", photos, `측정 ${o.reading_count ?? 0}건`, `연속 이탈 ${o.streak ?? 0}일`].join(" · ")}
+    </span>
+  );
 }
 
 /** 개발용. 관찰을 지금 만들어 본다. 배포에서는 Cron 이 한다. */

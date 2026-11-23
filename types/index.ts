@@ -192,6 +192,16 @@ export type DailyObservation = {
   avg_humidity: number | null;
   status: ObservationStatus;
   ai_comment: string | null;
+  // 판정 근거 (migration-observation-evidence.sql). 그 전에 만든 일지는 null 이다.
+  /** 비교한 전날 사진의 날짜. 비교할 사진이 없었으면 null */
+  prev_date: string | null;
+  prev_photo_url: string | null;
+  /** AI 가 본 변화. 코멘트를 못 받았으면 null */
+  visible_change: boolean | null;
+  /** 그날로 끝나는 연속 이탈 일수 */
+  streak: number | null;
+  /** 하루 평균에 쓴 측정 수 */
+  reading_count: number | null;
   created_at: string;
 };
 
