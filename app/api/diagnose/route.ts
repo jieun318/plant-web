@@ -6,7 +6,7 @@ import type { DiagnosisAnswer } from "@/types";
 // 명세: 질문은 최대 3개. 그 이상 묻지 않는다.
 const MAX_QUESTIONS = 3;
 
-/** 등록 사진을 받아 Gemini 에 넘길 수 있는 형태로 바꾼다. */
+/** 사진(파이 최신 사진 또는 등록 사진)을 받아 Gemini 에 넘길 수 있는 형태로 바꾼다. */
 async function loadPhoto(url: string | null): Promise<Photo | null> {
   if (!url) return null;
 
@@ -64,7 +64,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "없는 식물입니다." }, { status: 404 });
     }
 
-    const photo = await loadPhoto(plant.photo_url);
+    // 파이 카메라 최신 사진으로 진단. 없으면 등록 사진
+    const { data: latest } = await supabaseServer
+      .from("plant_snapshots")
+      .select("photo_url")
+      .eq("plant_id", plantId)
+      .order("captured_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const photoUrl: string | null = latest?.photo_url ?? plant.photo_url;
+    const photo = await loadPhoto(photoUrl);
 
     if (answers.length < MAX_QUESTIONS) {
       const question = await askDiagnosisQuestion(plant.species, answers, photo);
@@ -72,7 +81,8 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await concludeDiagnosis(plant.species, answers, photo);
-    return NextResponse.json({ done: true, result, photoUrl: plant.photo_url });
+    // 결과 화면에는 AI 가 실제로 본 사진을 보여준다
+    return NextResponse.json({ done: true, result, photoUrl });
   } catch (e) {
     console.error("[diagnose]", e);
     return NextResponse.json(
