@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "seed": "node --env-file=.env.local scripts/seed-device.mts",
-    "observe": "node --env-file=.env.local scripts/observe.mts"
+    "observe": "node --env-file=.env.local scripts/observe.mts",
+    "eval": "node --env-file-if-exists=.env.local scripts/eval-identify.mts"
   },
   "dependencies": {
     "@google/genai": "^2.21.0",

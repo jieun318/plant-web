@@ -46,3 +46,8 @@ pi/.env
 pi/pending/
 pi/latest.jpg
 pi/.venv/
+
+# 판별 평가 사진과 결과 (eval/README.md)
+eval/photos/*
+!eval/photos/.gitkeep
+eval/results/
