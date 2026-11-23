@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateDevice, cleanMeasuredAt } from "@/lib/device";
 import { imageMimeType, withImageType } from "@/lib/image";
-import { supabaseServer, uploadPhoto } from "@/lib/supabase-server";
+import { removePhotos, supabaseServer, uploadPhoto } from "@/lib/supabase-server";
 
-// 기기가 올리는 사진 크기 (5MB). 파이 카메라 사진은 보통 이보다 작다.
-const MAX_SIZE = 5 * 1024 * 1024;
+// 기기가 올리는 사진 크기 (4MB). Vercel 은 요청 본문을 4.5MB 까지만 받는다.
+// 그보다 크면 이 라우트에 닿기 전에 413 으로 끊기므로 여기서 먼저 막는다.
+// 파이 카메라 사진(1280×960 JPEG)은 보통 1MB 아래다.
+const MAX_SIZE = 4 * 1024 * 1024;
 
 /**
  * POST /api/device/snapshots — 기기가 보내는 사진
@@ -12,8 +14,8 @@ const MAX_SIZE = 5 * 1024 * 1024;
  * Authorization: Bearer <기기 토큰>
  * multipart/form-data: photo=<파일>, capturedAt=2026-09-28T01:00:00Z
  *
- * 같은 기기의 같은 시각은 한 줄만 남는다. 재전송하면 사진만 새로 올라가고
- * 기록은 처음 것이 유지된다.
+ * 같은 기기의 같은 시각은 한 줄만 남는다. 이미 받은 시각을 다시 보내면
+ * 사진을 올리지 않고 성공으로 답한다 (Storage 에 주인 없는 파일이 쌓이지 않게).
  */
 export async function POST(req: NextRequest) {
   try {
@@ -40,13 +42,25 @@ export async function POST(req: NextRequest) {
     }
 
     if (raw.size > MAX_SIZE) {
-      return NextResponse.json({ error: "5MB 이하 사진만 올릴 수 있습니다." }, { status: 400 });
+      return NextResponse.json({ error: "4MB 이하 사진만 올릴 수 있습니다." }, { status: 400 });
+    }
+
+    // 네트워크가 끊겼다 다시 보낸 사진. 기록이 이미 있으면 올리지 않는다.
+    const { data: existing } = await supabaseServer
+      .from("plant_snapshots")
+      .select("photo_url")
+      .eq("device_id", device.id)
+      .eq("captured_at", capturedAt)
+      .maybeSingle();
+
+    if (existing) {
+      return NextResponse.json({ ok: true, photoUrl: existing.photo_url, duplicate: true });
     }
 
     // 식물 사진과 섞이지 않게 기기별 폴더에 둔다
     const photoUrl = await uploadPhoto(withImageType(raw, mime), `${device.user_id}/${device.id}`);
 
-    const { error } = await supabaseServer
+    const { data: inserted, error } = await supabaseServer
       .from("plant_snapshots")
       .upsert(
         {
@@ -56,11 +70,19 @@ export async function POST(req: NextRequest) {
           captured_at: capturedAt,
         },
         { onConflict: "device_id,captured_at", ignoreDuplicates: true }
-      );
+      )
+      .select("id");
 
     if (error) {
       console.error("[device:snapshots]", error.code, error.message, error.details);
+      await removePhotos([photoUrl]);
       return NextResponse.json({ error: "기록하지 못했습니다." }, { status: 500 });
+    }
+
+    // 위 확인과 이 사이에 같은 사진이 먼저 들어왔다. 방금 올린 파일은 쓰이지 않는다.
+    if (!inserted?.length) {
+      await removePhotos([photoUrl]);
+      return NextResponse.json({ ok: true, duplicate: true });
     }
 
     return NextResponse.json({ ok: true, photoUrl }, { status: 201 });
