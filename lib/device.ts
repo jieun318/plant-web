@@ -77,6 +77,8 @@ export function cleanMeasurement(
 // DHT11 의 측정 범위보다 조금 넓게 잡는다. 센서를 바꿔도 값이 버려지지 않게.
 export const TEMP_LIMIT = { min: -20, max: 70 };
 export const HUMIDITY_LIMIT = { min: 0, max: 100 };
+// 흙 수분은 기기가 공기 0% ~ 물 100% 로 보정해서 보낸다
+export const SOIL_LIMIT = { min: 0, max: 100 };
 
 /** 측정 시각. 미래이거나 너무 오래된 값은 받지 않는다. */
 export function cleanMeasuredAt(value: unknown): string | null {

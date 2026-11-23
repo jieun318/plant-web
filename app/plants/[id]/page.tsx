@@ -21,11 +21,13 @@ import {
   formatDateTime,
   formatHumidity,
   formatRange,
+  formatReading,
   formatShortDate,
   formatTemp,
 } from "@/lib/format";
 import { wasPlantDeleted } from "@/lib/handoff";
 import { STATUS_LABEL, dateKeyDaysAgo, hasRange, type DayAverage } from "@/lib/observation";
+import { SOIL_DRY_BELOW, WATER_NEED_LABEL, needsWater } from "@/lib/plant";
 import {
   EARLY_WARN_COUNT,
   EARLY_WINDOW_DAYS,
@@ -423,11 +425,39 @@ function Chart({
   );
 }
 
-/** 사진 캡션 오른쪽 — 지금 온습도. 기기가 없으면 비운다. */
+/** 사진 캡션 오른쪽 — 지금 온습도 (+ 흙 수분). 기기가 없으면 비운다. */
 function currentReading(journal: Journal | null): string | undefined {
   if (!journal?.latest) return undefined;
 
-  return `${formatTemp(journal.latest.temperature)} · ${formatHumidity(journal.latest.humidity)}`;
+  return formatReading(journal.latest);
+}
+
+/**
+ * 표본 라벨의 흙 수분 칸. 흙 수분 센서가 있는 기기만 보인다.
+ * 같은 % 라도 식물마다 물 줄 때가 다르다 — 판별에서 정한 water_need 로 가른다.
+ */
+function soilFields(plant: Plant, journal: Journal | null): SpecimenField[] {
+  const soil = journal?.latest?.soil_moisture;
+  if (soil === null || soil === undefined) return [];
+
+  const need = plant.water_need ?? "medium";
+  const text = `${soil}% · ${needsWater(soil, need) ? "물 줄 때" : "충분해요"}`;
+
+  return [
+    {
+      label: "흙 수분",
+      value: needsWater(soil, need) ? (
+        <StatusText className="text-[12.5px]">{text}</StatusText>
+      ) : (
+        text
+      ),
+      mono: true,
+    },
+    {
+      label: "물 기준",
+      value: `${WATER_NEED_LABEL[need]} · ${SOIL_DRY_BELOW[need]}% 아래면 물`,
+    },
+  ];
 }
 
 /** 표본 라벨의 상태. 문제가 있을 때만 글자가 나간다. */
@@ -475,6 +505,7 @@ function specimenFields(plant: Plant, journal: Journal | null): SpecimenField[] 
           mono: true,
         }
       : null,
+    ...soilFields(plant, journal),
     {
       label: "다음 물주기",
       // 지났거나 오늘이면 문제다. 그때만 alert

@@ -14,7 +14,7 @@ import SectionHeader from "@/components/ui/SectionHeader";
 import SectionTitle from "@/components/ui/SectionTitle";
 import StatusText from "@/components/ui/StatusText";
 import { apiFetch } from "@/lib/api";
-import { formatDateTime, formatHumidity, formatTemp } from "@/lib/format";
+import { formatDateTime, formatReading } from "@/lib/format";
 import { STATUS_LABEL } from "@/lib/observation";
 import type { DailyObservation, Device, Plant, SensorReading } from "@/types";
 
@@ -129,9 +129,7 @@ function PlantToday({ row }: { row: Row }) {
       />
       <Caption
         left={row.capturedAt ? `${formatDateTime(row.capturedAt)} 촬영` : "등록 사진"}
-        right={
-          latest ? `${formatTemp(latest.temperature)} · ${formatHumidity(latest.humidity)}` : undefined
-        }
+        right={latest ? formatReading(latest) : undefined}
       />
 
       <div className="mt-3 flex items-baseline justify-between gap-3">

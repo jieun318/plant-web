@@ -15,8 +15,13 @@ export type IdentifyResult = {
   tempMax: number;
   humidityMin: number;       // %
   humidityMax: number;
+  // 물을 얼마나 좋아하는지. 흙 수분이 몇 % 아래면 "물 줄 때"인지가 이걸로 갈린다
+  waterNeed: WaterNeed;
   note: string;              // 특징 한 줄
 };
+
+/** low 건조형 (다육·선인장) / medium 보통 / high 촉촉형 (고사리 등). migration-soil.sql */
+export type WaterNeed = "low" | "medium" | "high";
 
 // DB: identifications 테이블
 // 판별 결과를 브라우저가 아니라 DB 에 남긴다. 사용자당 최근 10건만 유지한다.
@@ -38,6 +43,8 @@ export type Identification = {
   temp_max: number | null;
   humidity_min: number | null;
   humidity_max: number | null;
+  /** 예전 기록은 비어 있다 */
+  water_need: WaterNeed | null;
   confident: boolean;
   created_at: string;
 };
@@ -69,6 +76,8 @@ export type Plant = {
   temp_max: number | null;
   humidity_min: number | null;
   humidity_max: number | null;
+  /** 흙 수분 판정 기준. 예전에 등록한 식물은 비어 있고 보통(medium)으로 본다 */
+  water_need: WaterNeed | null;
 };
 
 // DB: care_logs 테이블
@@ -163,6 +172,8 @@ export type SensorReading = {
   plant_id: string;
   temperature: number;
   humidity: number;
+  /** 흙 수분 % (0~100). 흙 수분 센서가 없는 기기는 비어 있다 */
+  soil_moisture: number | null;
   measured_at: string;
   created_at: string;
 };

@@ -1,6 +1,7 @@
 """식물집사 관찰 기기.
 
-10분마다 온습도를 재고, 정해진 시각에 사진을 찍어 서버로 보낸다.
+10분마다 온습도(+ 흙 수분)를 재고, 정해진 시각에 사진을 찍어 서버로 보낸다.
+흙 수분 센서(ADS1115 A0)가 없으면 온습도만 보낸다.
 서버 주소와 토큰은 같은 폴더의 .env 에서 읽는다.
 
 네트워크가 끊기면 보내지 못한 것을 pending/ 에 쌓아두고, 연결되면 다시 보낸다.
@@ -81,6 +82,12 @@ SENSOR_PIN = ENV.get("SENSOR_PIN", "D4")
 TEMP_OFFSET = float(ENV.get("TEMP_OFFSET", "0"))
 HUMIDITY_OFFSET = float(ENV.get("HUMIDITY_OFFSET", "0"))
 
+# 흙 수분 센서 보정값(V). 센서를 공기 중에 둔 값이 0%, 물에 흰 선까지 담근 값이 100%.
+# 센서마다 다르니 soil.py 로 재서 .env 에 적는다. 아래는 2026-11-16 실습실에서 잰 값.
+SOIL_DRY_V = float(ENV.get("SOIL_DRY_V", "2.45"))
+SOIL_WET_V = float(ENV.get("SOIL_WET_V", "1.21"))
+SOIL_SAMPLES = 5
+
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
 
@@ -110,7 +117,8 @@ def read_sensor() -> tuple[int, int] | None:
     import adafruit_dht
     import board
 
-    sensor = adafruit_dht.DHT11(getattr(board, SENSOR_PIN))
+    # 파이 5 에서는 pulseio 로 읽으면 실패한다
+    sensor = adafruit_dht.DHT11(getattr(board, SENSOR_PIN), use_pulseio=False)
     temps: list[float] = []
     humidities: list[float] = []
     failed = 0
@@ -145,6 +153,24 @@ def read_sensor() -> tuple[int, int] | None:
         log(f"센서 {len(temps)}회 사용 (실패 {failed} · 버림 {rejected})")
 
     return round(temperature), max(0, min(100, round(humidity)))
+
+
+def read_soil() -> int | None:
+    """흙 수분 %. 정전용량식 센서 → ADS1115 A0 (I2C). 센서가 없거나 못 읽으면 None."""
+    try:
+        import board
+        from adafruit_ads1x15 import ADS1115, AnalogIn, ads1x15
+
+        channel = AnalogIn(ADS1115(board.I2C()), ads1x15.Pin.A0)
+        # 한 번 읽으면 조금씩 튄다. 몇 번 읽어 평균을 낸다.
+        volts = sum(channel.voltage for _ in range(SOIL_SAMPLES)) / SOIL_SAMPLES
+    except Exception as e:
+        log("흙 수분 읽기 실패:", e)
+        return None
+
+    # 마를수록 전압이 높다. 공기(0%) ~ 물(100%) 사이 어디인지로 바꾼다.
+    percent = (SOIL_DRY_V - volts) / (SOIL_DRY_V - SOIL_WET_V) * 100
+    return max(0, min(100, round(percent)))
 
 
 def take_photo(path: Path) -> bool:
@@ -319,13 +345,19 @@ def do_reading() -> None:
 
     temperature, humidity = measured
     item = {"temperature": temperature, "humidity": humidity, "measuredAt": measured_at}
+    text = f"온습도 {temperature}°C {humidity}%"
+
+    soil = read_soil()
+    if soil is not None:
+        item["soilMoisture"] = soil
+        text += f" · 흙 {soil}%"
 
     result = send_readings([item])
     if result == OK:
-        log(f"온습도 {temperature}°C {humidity}%")
+        log(text)
     elif result == RETRY:
         queue_reading(item)
-        log(f"온습도 {temperature}°C {humidity}% — 보관함에 쌓아둠")
+        log(f"{text} — 보관함에 쌓아둠")
 
 
 def do_photo() -> None:

@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { toPlantSpecies } from "@/lib/identification";
-import { LOCATION_MAX, NICKNAME_MAX, cleanRange, cleanText } from "@/lib/plant";
+import {
+  LOCATION_MAX,
+  NICKNAME_MAX,
+  cleanRange,
+  cleanText,
+  cleanWaterNeed,
+} from "@/lib/plant";
 import { getUserId, supabaseServer, uploadPhoto } from "@/lib/supabase-server";
-import type { Identification, IdentifyResult } from "@/types";
+import type { Identification, IdentifyResult, WaterNeed } from "@/types";
 
 const UNAUTHORIZED = NextResponse.json(
   { error: "사용자를 확인하지 못했습니다." },
@@ -77,6 +83,8 @@ type PlantInsert = {
   temp_max: number | null;
   humidity_min: number | null;
   humidity_max: number | null;
+  // 흙 수분으로 "물 줄 때"를 가르는 기준. 없으면 보통으로 본다
+  water_need: WaterNeed | null;
 };
 
 /** 판별 기록을 그대로 복사해 등록한다. */
@@ -140,6 +148,7 @@ async function fromResult(
     temp_max: temp?.max ?? null,
     humidity_min: humidity?.min ?? null,
     humidity_max: humidity?.max ?? null,
+    water_need: cleanWaterNeed(result.waterNeed),
   };
 }
 

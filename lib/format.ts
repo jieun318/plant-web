@@ -38,6 +38,18 @@ export function formatHumidity(value: number): string {
   return `${Math.round(value)}%`;
 }
 
+/** 24°C · 31% · 흙 42% — 지금 측정값 한 줄. 흙 수분 센서가 없는 기기는 온습도만 */
+export function formatReading(reading: {
+  temperature: number;
+  humidity: number;
+  soil_moisture?: number | null;
+}): string {
+  const air = `${formatTemp(reading.temperature)} · ${formatHumidity(reading.humidity)}`;
+  const soil = reading.soil_moisture;
+
+  return soil === null || soil === undefined ? air : `${air} · 흙 ${Math.round(soil)}%`;
+}
+
 /** 18–27°C / 50–60% — 적정 범위 */
 export function formatRange(min: number, max: number, unit: "°C" | "%"): string {
   return `${min}–${max}${unit}`;

@@ -1,4 +1,4 @@
-import { cleanRange } from "./plant";
+import { cleanRange, cleanWaterNeed } from "./plant";
 import type { Identification, IdentifyResult } from "@/types";
 
 // DB 행과 화면이 쓰는 형태를 오간다.
@@ -22,6 +22,7 @@ export function toIdentifyResult(row: Identification): IdentifyResult {
     tempMax: row.temp_max ?? 0,
     humidityMin: row.humidity_min ?? 0,
     humidityMax: row.humidity_max ?? 0,
+    waterNeed: row.water_need ?? "medium",
     // note 는 저장하지 않는다. 화면에서 쓰지 않아 컬럼을 두지 않았다.
     note: "",
   };
@@ -48,6 +49,7 @@ export function toIdentificationRow(result: IdentifyResult, userId: string, phot
     temp_max: temp?.max ?? null,
     humidity_min: humidity?.min ?? null,
     humidity_max: humidity?.max ?? null,
+    water_need: cleanWaterNeed(result.waterNeed),
     confident: result.confident,
   };
 }
@@ -67,5 +69,6 @@ export function toPlantSpecies(row: Identification) {
     temp_max: row.temp_max,
     humidity_min: row.humidity_min,
     humidity_max: row.humidity_max,
+    water_need: row.water_need,
   };
 }

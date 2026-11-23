@@ -22,6 +22,7 @@ export const IDENTIFY_PROMPT = `너는 식물 판별 전문가다.
   "tempMax": 27,
   "humidityMin": 50,
   "humidityMax": 60,
+  "waterNeed": "medium",
   "note": "이 식물의 특징을 한 문장으로"
 }
 
@@ -33,6 +34,10 @@ export const IDENTIFY_PROMPT = `너는 식물 판별 전문가다.
 - 네 값 모두 정수. min 은 max 보다 작아야 한다
 - 범위를 너무 넓게 잡지 마라. 온도는 5~15도, 습도는 10~30%p 폭이 적당하다
 - 견딜 수 있는 한계가 아니라 잘 자라는 구간을 써라
+- waterNeed 는 흙이 얼마나 마른 뒤에 물을 줘야 하는지다. 아래 셋 중 하나만
+  "low": 흙이 거의 다 마른 뒤에 준다 (다육식물, 선인장, 산세베리아 등)
+  "medium": 겉흙이 마르면 준다 (몬스테라, 고무나무 등 대부분의 관엽식물)
+  "high": 흙이 늘 촉촉해야 한다 (고사리류, 칼라데아 등)
 - light, water, humidity, repot 는 한 줄에 들어갈 길이로 짧게
 - 확신이 없거나 식물이 아니면 confident 를 false 로 하고
   koreanName 에 "판별 불가"라고 써라

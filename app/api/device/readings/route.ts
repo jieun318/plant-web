@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   HUMIDITY_LIMIT,
+  SOIL_LIMIT,
   TEMP_LIMIT,
   authenticateDevice,
   cleanMeasuredAt,
@@ -14,6 +15,8 @@ const MAX_BATCH = 300;
 type Body = {
   temperature?: unknown;
   humidity?: unknown;
+  /** 흙 수분 %. 흙 수분 센서가 없는 기기는 보내지 않는다 */
+  soilMoisture?: unknown;
   measuredAt?: unknown;
   /** 밀린 측정을 몰아 보낼 때 */
   readings?: Body[];
@@ -24,15 +27,16 @@ type Row = {
   plant_id: string;
   temperature: number;
   humidity: number;
+  soil_moisture: number | null;
   measured_at: string;
 };
 
 /**
- * POST /api/device/readings — 기기가 보내는 온습도
+ * POST /api/device/readings — 기기가 보내는 온습도 (+ 흙 수분)
  *
  * Authorization: Bearer <기기 토큰>
- * { "temperature": 24, "humidity": 31, "measuredAt": "2026-09-28T01:00:00Z" }
- * 또는 { "readings": [ … ] } 로 밀린 것을 몰아 보낸다.
+ * { "temperature": 24, "humidity": 31, "soilMoisture": 42, "measuredAt": "2026-09-28T01:00:00Z" }
+ * 또는 { "readings": [ … ] } 로 밀린 것을 몰아 보낸다. soilMoisture 는 없어도 된다.
  *
  * 같은 기기의 같은 시각은 한 줄만 남는다 (재전송해도 중복되지 않는다).
  */
@@ -69,6 +73,8 @@ export async function POST(req: NextRequest) {
         plant_id: device.plant_id,
         temperature,
         humidity,
+        // 흙 수분은 없거나 튀면 비워두고 온습도는 그대로 받는다
+        soil_moisture: cleanMeasurement(item?.soilMoisture, SOIL_LIMIT),
         measured_at: measuredAt,
       });
     }

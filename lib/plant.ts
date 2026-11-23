@@ -1,5 +1,7 @@
 // 식물 정보 수정에 쓰는 값. 화면과 API 가 같이 import 한다. 서버 전용 코드를 넣지 말 것.
 
+import type { WaterNeed } from "@/types";
+
 /** 두는 곳 선택지. 가이드가 이 값을 보고 빛·습도를 판단한다. 이 밖의 곳은 "기타"로 직접 적는다. */
 export const LOCATIONS = [
   "거실 창가",
@@ -35,6 +37,35 @@ export function cleanRange(
   if (lo < limit.min || hi > limit.max) return null;
 
   return { min: lo, max: hi };
+}
+
+// ── 흙 수분 (migration-soil.sql) ─────────────────────────────────────
+
+export const WATER_NEED_LABEL: Record<WaterNeed, string> = {
+  low: "건조형",
+  medium: "보통",
+  high: "촉촉형",
+};
+
+/**
+ * 흙 수분이 이 % 아래로 내려가면 "물 줄 때".
+ * 센서를 공기 중 0%, 물속 100% 로 맞춘 값이라 흙은 흠뻑 젖어도 100% 까지 오르지 않는다.
+ * 시작값이다. 실제 화분에서 물 주기 직전·직후 값을 보고 조정한다.
+ */
+export const SOIL_DRY_BELOW: Record<WaterNeed, number> = {
+  low: 15,
+  medium: 30,
+  high: 45,
+};
+
+/** 판별이 준 값을 다듬는다. 셋 중 하나가 아니면 null — 그때는 보통으로 본다. */
+export function cleanWaterNeed(value: unknown): WaterNeed | null {
+  return value === "low" || value === "medium" || value === "high" ? value : null;
+}
+
+/** 흙이 말라 물을 줄 때인지. 기준이 없는 예전 식물은 보통으로 본다. */
+export function needsWater(moisture: number, need: WaterNeed | null): boolean {
+  return moisture < SOIL_DRY_BELOW[need ?? "medium"];
 }
 
 export const NICKNAME_MAX = 20;
