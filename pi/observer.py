@@ -14,6 +14,7 @@
 import json
 import os
 import shutil
+import statistics
 import sys
 import time
 from datetime import datetime, timedelta
@@ -29,9 +30,23 @@ PENDING_PHOTOS = PENDING / "photos"
 # 한 번에 보내는 측정 수. 서버가 받는 최대치와 맞춘다.
 BATCH = 300
 
-# 센서가 가끔 읽기에 실패한다. 이만큼 다시 해 본다.
-SENSOR_TRIES = 5
+# 한 번 잴 때 센서를 이만큼 읽어 중앙값을 쓴다. 한두 번 튄 값은 중앙값에서 걸러진다.
+SENSOR_SAMPLES = 5
+# DHT11 은 읽기 실패가 잦다. 실패까지 셈해서 이 횟수 안에 SAMPLES 개를 모은다.
+SENSOR_TRIES = 12
+# 이보다 적게 모이면 그 차례는 믿지 않고 건너뛴다
+SENSOR_MIN_SAMPLES = 3
+# DHT11 은 1초에 한 번보다 자주 읽으면 실패한다
 SENSOR_WAIT = 2
+
+# 센서가 낼 수 없는 값. 배선이 흔들리거나 신호가 깨지면 이런 값이 나온다.
+# 습도는 DHT11 의 보증 범위(20~90%)보다 넓게 둔다. 건조한 방을 알려주는 게 목적이라
+# 범위 밖이라고 버리면 정작 알려야 할 날의 기록이 사라진다.
+TEMP_VALID = (0, 50)
+HUMIDITY_VALID = (1, 99)
+
+# 서버는 30일 넘은 기록을 받지 않는다 (lib/device.ts). 그보다 오래 쌓인 것은 정리한다.
+PENDING_MAX_DAYS = 30
 
 
 def load_env() -> dict:
@@ -62,6 +77,9 @@ TOKEN = ENV["PLANT_TOKEN"]
 INTERVAL_MIN = int(ENV.get("READ_INTERVAL_MIN", "10"))
 PHOTO_HOURS = [int(h) for h in ENV.get("PHOTO_HOURS", "10,12,14,16").split(",") if h.strip()]
 SENSOR_PIN = ENV.get("SENSOR_PIN", "D4")
+# 보정값. 옆에 둔 온습도계와 비교해 차이만큼 넣는다 (README 의 "보정" 참고)
+TEMP_OFFSET = float(ENV.get("TEMP_OFFSET", "0"))
+HUMIDITY_OFFSET = float(ENV.get("HUMIDITY_OFFSET", "0"))
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -72,28 +90,61 @@ def log(*parts) -> None:
 
 
 # ── 센서 ────────────────────────────────────────────────────────────
+def is_valid(temperature, humidity) -> bool:
+    return (
+        temperature is not None
+        and humidity is not None
+        and TEMP_VALID[0] <= temperature <= TEMP_VALID[1]
+        and HUMIDITY_VALID[0] <= humidity <= HUMIDITY_VALID[1]
+    )
+
+
 def read_sensor() -> tuple[int, int] | None:
-    """DHT11 온습도. 정수로 들어온다. 실패하면 None."""
+    """DHT11 온습도. 여러 번 읽어 중앙값에 보정값을 더한다. 실패하면 None.
+
+    1) 읽기 실패는 다시 읽는다 (DHT11 은 원래 자주 실패한다)
+    2) 센서가 낼 수 없는 값은 버린다
+    3) 남은 값의 중앙값을 쓴다 — 한두 번 튄 값은 여기서 걸러진다
+    4) 보정값을 더하고 정수로 보낸다 (DHT11 의 해상도가 1 단위다)
+    """
     import adafruit_dht
     import board
 
     sensor = adafruit_dht.DHT11(getattr(board, SENSOR_PIN))
+    temps: list[float] = []
+    humidities: list[float] = []
+    failed = 0
+    rejected = 0
 
     try:
         for _ in range(SENSOR_TRIES):
+            if len(temps) >= SENSOR_SAMPLES:
+                break
             try:
                 temperature = sensor.temperature
                 humidity = sensor.humidity
-                if temperature is not None and humidity is not None:
-                    return round(temperature), round(humidity)
-            except RuntimeError as e:
-                # DHT11 은 읽기 실패가 잦다. 잠시 뒤 다시 해 본다.
-                log("센서 읽기 재시도:", e)
+                if is_valid(temperature, humidity):
+                    temps.append(temperature)
+                    humidities.append(humidity)
+                else:
+                    rejected += 1
+            except RuntimeError:
+                failed += 1
             time.sleep(SENSOR_WAIT)
     finally:
         sensor.exit()
 
-    return None
+    if len(temps) < SENSOR_MIN_SAMPLES:
+        log(f"센서 값이 모자랍니다 (성공 {len(temps)} · 실패 {failed} · 버림 {rejected})")
+        return None
+
+    temperature = statistics.median(temps) + TEMP_OFFSET
+    humidity = statistics.median(humidities) + HUMIDITY_OFFSET
+
+    if failed or rejected:
+        log(f"센서 {len(temps)}회 사용 (실패 {failed} · 버림 {rejected})")
+
+    return round(temperature), max(0, min(100, round(humidity)))
 
 
 def take_photo(path: Path) -> bool:
@@ -117,7 +168,32 @@ def take_photo(path: Path) -> bool:
 
 
 # ── 보내기 ──────────────────────────────────────────────────────────
-def send_readings(items: list[dict]) -> bool:
+# 보낸 결과
+#   OK    받았다
+#   RETRY 나중에 다시 보낸다 — 네트워크, 서버 오류, 인증 실패
+#   DROP  다시 보내도 받지 않는다 — 형식이 틀렸거나 너무 오래된 기록
+# 인증 실패(401)를 RETRY 로 두는 이유: 웹에서 새 코드를 발급해도 같은 식물이다.
+# .env 를 고치고 다시 켜면 쌓아둔 기록이 그 식물로 들어간다.
+OK, RETRY, DROP = "ok", "retry", "drop"
+
+
+def result_of(res: requests.Response, what: str) -> str:
+    if res.ok:
+        return OK
+
+    if res.status_code == 401:
+        log(f"{what} 기기 인증 실패(401). .env 의 PLANT_TOKEN 을 확인하세요.")
+        return RETRY
+
+    if res.status_code in (400, 413):
+        log(f"{what} 서버가 받지 않음({res.status_code}) — 버립니다:", res.text[:200])
+        return DROP
+
+    log(f"{what} 전송 실패:", res.status_code, res.text[:200])
+    return RETRY
+
+
+def send_readings(items: list[dict]) -> str:
     try:
         res = requests.post(
             f"{SERVER}/api/device/readings",
@@ -127,21 +203,12 @@ def send_readings(items: list[dict]) -> bool:
         )
     except requests.RequestException as e:
         log("전송 실패(네트워크):", e)
-        return False
+        return RETRY
 
-    if res.status_code == 401:
-        # 토큰이 바뀌었거나 연결이 해제됐다. 쌓아둬도 소용없다.
-        log("기기 인증 실패(401). .env 의 PLANT_TOKEN 을 확인하세요.")
-        return False
-
-    if not res.ok:
-        log("전송 실패:", res.status_code, res.text[:200])
-        return False
-
-    return True
+    return result_of(res, "온습도")
 
 
-def send_photo(path: Path, captured_at: str) -> bool:
+def send_photo(path: Path, captured_at: str) -> str:
     try:
         with path.open("rb") as file:
             res = requests.post(
@@ -153,13 +220,9 @@ def send_photo(path: Path, captured_at: str) -> bool:
             )
     except requests.RequestException as e:
         log("사진 전송 실패(네트워크):", e)
-        return False
+        return RETRY
 
-    if not res.ok:
-        log("사진 전송 실패:", res.status_code, res.text[:200])
-        return False
-
-    return True
+    return result_of(res, "사진")
 
 
 # ── 못 보낸 것 쌓아두기 ─────────────────────────────────────────────
@@ -176,18 +239,40 @@ def queue_photo(path: Path, captured_at: str) -> None:
     shutil.move(str(path), str(PENDING_PHOTOS / f"{safe}.jpg"))
 
 
+def too_old(iso: str) -> bool:
+    """서버가 받지 않을 만큼 오래된 기록인지. 시각을 못 읽으면 오래된 것으로 본다."""
+    try:
+        at = datetime.fromisoformat(iso)
+        return datetime.now().astimezone() - at > timedelta(days=PENDING_MAX_DAYS)
+    except (TypeError, ValueError):
+        # 문자열이 아니거나, 시간대가 없어 비교할 수 없는 시각
+        return True
+
+
 def flush_pending() -> None:
-    """연결이 돌아오면 쌓아둔 것을 보낸다. 성공한 만큼만 지운다."""
+    """연결이 돌아오면 쌓아둔 것을 보낸다. 받았거나 버릴 것만 지운다.
+
+    서버가 거절한 묶음(DROP)이 맨 앞에 남아 있으면 그 뒤가 영영 못 나간다.
+    그래서 RETRY 일 때만 멈추고, DROP 은 지우고 다음으로 넘어간다.
+    """
     if PENDING_READINGS.exists():
-        lines = [l for l in PENDING_READINGS.read_text(encoding="utf-8").splitlines() if l.strip()]
+        lines = []
+        for line in PENDING_READINGS.read_text(encoding="utf-8").splitlines():
+            try:
+                if line.strip() and not too_old(json.loads(line)["measuredAt"]):
+                    lines.append(line)
+            except (ValueError, KeyError):
+                pass  # 깨진 줄은 버린다
 
         while lines:
             batch = [json.loads(l) for l in lines[:BATCH]]
-            if not send_readings(batch):
+            result = send_readings(batch)
+            if result == RETRY:
                 break
 
             lines = lines[BATCH:]
-            log(f"쌓아둔 측정 {len(batch)}건 전송")
+            if result == OK:
+                log(f"쌓아둔 측정 {len(batch)}건 전송")
 
         if lines:
             PENDING_READINGS.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -197,11 +282,19 @@ def flush_pending() -> None:
     if PENDING_PHOTOS.exists():
         for photo in sorted(PENDING_PHOTOS.glob("*.jpg")):
             captured_at = restore_time(photo.stem)
-            if not send_photo(photo, captured_at):
+
+            if too_old(captured_at):
+                photo.unlink(missing_ok=True)
+                log("오래된 사진 정리:", captured_at)
+                continue
+
+            result = send_photo(photo, captured_at)
+            if result == RETRY:
                 break
 
             photo.unlink(missing_ok=True)
-            log("쌓아둔 사진 전송:", captured_at)
+            if result == OK:
+                log("쌓아둔 사진 전송:", captured_at)
 
 
 def restore_time(stem: str) -> str:
@@ -227,9 +320,10 @@ def do_reading() -> None:
     temperature, humidity = measured
     item = {"temperature": temperature, "humidity": humidity, "measuredAt": measured_at}
 
-    if send_readings([item]):
+    result = send_readings([item])
+    if result == OK:
         log(f"온습도 {temperature}°C {humidity}%")
-    else:
+    elif result == RETRY:
         queue_reading(item)
         log(f"온습도 {temperature}°C {humidity}% — 보관함에 쌓아둠")
 
@@ -241,12 +335,14 @@ def do_photo() -> None:
     if not take_photo(path):
         return
 
-    if send_photo(path, captured_at):
-        log("사진 전송")
-        path.unlink(missing_ok=True)
-    else:
+    result = send_photo(path, captured_at)
+    if result == RETRY:
         queue_photo(path, captured_at)
         log("사진 — 보관함에 쌓아둠")
+    else:
+        if result == OK:
+            log("사진 전송")
+        path.unlink(missing_ok=True)
 
 
 def main() -> None:
