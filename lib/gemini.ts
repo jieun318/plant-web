@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
-import { formatDateTime, formatHumidity, formatTemp } from "./format";
+import { formatDateTime, formatHumidity, formatSpan, formatTemp } from "./format";
+import { TREND_UNCLEAR } from "./observation";
 import { WATER_NEED_LABEL } from "./plant";
 import {
   DIAGNOSE_CAMERA_PROMPT,
@@ -195,15 +196,25 @@ function evidenceLines(input: CameraDiagnoseInput): string[] {
     lines.push("최신 측정: 기록 없음");
   }
 
-  if (e.week) {
-    lines.push(
-      `최근 7일 (측정 ${e.week.count}회):`,
-      `- ${statsLine("온도", e.week.temp, formatTemp)}`,
-      `- ${statsLine("습도", e.week.humidity, formatHumidity)}`,
-      e.week.soil ? `- ${statsLine("흙 수분", e.week.soil, formatPercent)}` : "- 흙 수분: 기록 없음"
-    );
+  if (!e.week) {
+    lines.push("최근 7일 기록: 없음", `추세: ${TREND_UNCLEAR}`);
   } else {
-    lines.push("최근 7일: 기록 없음");
+    lines.push(
+      `최근 7일 기록: ${e.week.count}회`,
+      `실제 기록 기간: ${formatSpan(e.week.from, e.week.to)}`
+    );
+
+    if (e.week.trendReliable) {
+      lines.push(
+        "추세: 판단 가능",
+        `- ${statsLine("온도", e.week.temp, formatTemp)}`,
+        `- ${statsLine("습도", e.week.humidity, formatHumidity)}`,
+        e.week.soil ? `- ${statsLine("흙 수분", e.week.soil, formatPercent)}` : "- 흙 수분: 기록 없음"
+      );
+    } else {
+      // 기록이 짧으면 평균·최저·최고를 아예 주지 않는다. 주면 추세처럼 인용한다
+      lines.push(`추세: ${TREND_UNCLEAR}`);
+    }
   }
 
   return lines;

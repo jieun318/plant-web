@@ -65,9 +65,25 @@ export function averageByDay(readings: SensorReading[]): DayAverage[] {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** 측정 묶음의 평균·최저·최고. 측정이 없으면 null. 진단 근거에 쓴다 */
+/**
+ * 추세를 판단하려면 기록이 최소 이만큼은 있어야 한다.
+ * 파이는 10분마다 재므로 하루면 144건이다. 24시간에 걸쳐 시간당 1건꼴은 되어야 한다.
+ */
+export const TREND_MIN_HOURS = 24;
+export const TREND_MIN_COUNT = 24;
+
+/** 기록이 부족할 때 프롬프트와 결과 화면에 같은 문구를 쓴다 */
+export const TREND_UNCLEAR = "기록이 적어 추세는 판단 어려움";
+
+/** 측정 묶음의 평균·최저·최고와 실제 기간. 측정이 없으면 null. 진단 근거에 쓴다 */
 export function summarizeReadings(readings: SensorReading[]): ReadingSummary | null {
   if (readings.length === 0) return null;
+
+  const times = readings.map((r) => new Date(r.measured_at).getTime());
+  const first = Math.min(...times);
+  const last = Math.max(...times);
+  const trendReliable =
+    readings.length >= TREND_MIN_COUNT && last - first >= TREND_MIN_HOURS * 3_600_000;
 
   const stats = (values: number[]): ReadingStats => ({
     avg: round1(values.reduce((sum, v) => sum + v, 0) / values.length),
@@ -84,6 +100,9 @@ export function summarizeReadings(readings: SensorReading[]): ReadingSummary | n
     humidity: stats(readings.map((r) => r.humidity)),
     soil: soil.length ? stats(soil) : null,
     count: readings.length,
+    from: new Date(first).toISOString(),
+    to: new Date(last).toISOString(),
+    trendReliable,
   };
 }
 

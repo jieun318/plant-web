@@ -149,6 +149,11 @@ export type ReadingSummary = {
   humidity: ReadingStats;
   soil: ReadingStats | null;
   count: number;
+  /** 실제 기록 기간. 첫 기록과 마지막 기록의 measured_at */
+  from: string;
+  to: string;
+  /** 기간이 24시간 이상이고 개수가 넉넉할 때만 true. false 면 추세를 원인 근거로 쓰지 않는다 */
+  trendReliable: boolean;
 };
 
 /** 진단에 실제로 쓴 재료. 결과 화면에 근거로 보여준다 */

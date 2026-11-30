@@ -13,7 +13,14 @@ import Caption from "@/components/ui/Caption";
 import InfoRow from "@/components/ui/InfoRow";
 import PhotoFrame from "@/components/ui/PhotoFrame";
 import { apiFetch } from "@/lib/api";
-import { formatDateTime, formatHumidity, formatReading, formatTemp } from "@/lib/format";
+import {
+  formatDateTime,
+  formatHumidity,
+  formatReading,
+  formatSpan,
+  formatTemp,
+} from "@/lib/format";
+import { TREND_UNCLEAR } from "@/lib/observation";
 import { WATER_NEED_LABEL } from "@/lib/plant";
 import type {
   DiagnosisEvidence,
@@ -248,11 +255,17 @@ function Evidence({
             <InfoRow label="측정 시각" value={formatDateTime(latest.measured_at)} mono />
           )}
           <InfoRow
-            label="최근 7일 측정"
+            label="기록 개수 (최근 7일)"
             value={week ? `${week.count}회` : "기록 없음"}
             mono
           />
-          {week && (
+          {/* 이 기능 전에 넘어온 결과에는 기간이 없다 */}
+          {week?.from && week.to && (
+            <InfoRow label="기록 기간" value={formatSpan(week.from, week.to)} mono />
+          )}
+          {/* 추세를 판단할 만큼 기록이 없으면 AI 에도 평균·최저·최고를 주지 않았다 */}
+          {!week?.trendReliable && <InfoRow label="추세" value={TREND_UNCLEAR} />}
+          {week?.trendReliable && (
             <>
               <InfoRow label="7일 온도" value={statsText(week.temp, formatTemp)} mono />
               <InfoRow label="7일 습도" value={statsText(week.humidity, formatHumidity)} mono />

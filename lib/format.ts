@@ -50,6 +50,21 @@ export function formatReading(reading: {
   return soil === null || soil === undefined ? air : `${air} · 흙 ${Math.round(soil)}%`;
 }
 
+/** 기간 길이. 40분 / 약 5시간 / 약 3일 */
+export function formatDuration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return `${minutes}분`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `약 ${hours}시간`;
+  return `약 ${Math.round(hours / 24)}일`;
+}
+
+/** 2026.11.23 15:50 ~ 2026.11.23 16:50 (약 1시간) — 기록의 실제 기간 */
+export function formatSpan(from: string | Date, to: string | Date): string {
+  const ms = new Date(to).getTime() - new Date(from).getTime();
+  return `${formatDateTime(from)} ~ ${formatDateTime(to)} (${formatDuration(ms)})`;
+}
+
 /** 18–27°C / 50–60% — 적정 범위 */
 export function formatRange(min: number, max: number, unit: "°C" | "%"): string {
   return `${min}–${max}${unit}`;
