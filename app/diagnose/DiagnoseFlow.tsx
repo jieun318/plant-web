@@ -14,6 +14,7 @@ import { apiFetch } from "@/lib/api";
 import { saveDiagnosis } from "@/lib/handoff";
 import type {
   DiagnosisAnswer,
+  DiagnosisEvidence,
   DiagnosisQuestion,
   DiagnosisResult,
   Plant,
@@ -26,7 +27,28 @@ type StepResponse = {
   question?: DiagnosisQuestion;
   result?: DiagnosisResult;
   photoUrl?: string | null;
+  evidence?: DiagnosisEvidence | null;
 };
+
+/** 결론이 왔으면 결과를 넘기고 결과 화면으로 간다. 넘겼으면 true */
+function handOff(
+  router: ReturnType<typeof useRouter>,
+  plantId: string,
+  data: StepResponse,
+  answers: DiagnosisAnswer[]
+): boolean {
+  if (!data.done || !data.result) return false;
+
+  saveDiagnosis({
+    plantId,
+    result: data.result,
+    answers,
+    photoUrl: data.photoUrl ?? null,
+    evidence: data.evidence ?? null,
+  });
+  router.push("/diagnose/result");
+  return true;
+}
 
 /**
  * 지금까지의 답변을 통째로 보내고 다음 질문이나 결론을 받는다.
@@ -61,7 +83,7 @@ export default function DiagnoseFlow() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // 첫 질문. 답변이 0개라 결론이 나올 일은 없다.
+  // 첫 요청. 카메라 사진이 있으면 질문 없이 바로 결론이 온다. 없으면 첫 질문이 온다.
   useEffect(() => {
     if (!plantId) return;
 
@@ -70,7 +92,9 @@ export default function DiagnoseFlow() {
     (async () => {
       try {
         const data = await postDiagnose(plantId, []);
-        if (alive && data.question) setQuestion(data.question);
+        if (!alive) return;
+        if (handOff(router, plantId, data, [])) return;
+        if (data.question) setQuestion(data.question);
       } catch (e) {
         if (alive) setError(message(e));
       } finally {
@@ -81,7 +105,7 @@ export default function DiagnoseFlow() {
     return () => {
       alive = false;
     };
-  }, [plantId]);
+  }, [plantId, router]);
 
   // 선택 즉시 다음으로 넘어간다. 확인 버튼을 두지 않는다.
   function choose(option: string) {
@@ -103,16 +127,7 @@ export default function DiagnoseFlow() {
     try {
       const data = await postDiagnose(plantId, next);
 
-      if (data.done && data.result) {
-        saveDiagnosis({
-          plantId,
-          result: data.result,
-          answers: next,
-          photoUrl: data.photoUrl ?? null,
-        });
-        router.push("/diagnose/result");
-        return;
-      }
+      if (handOff(router, plantId, data, next)) return;
 
       if (data.question) setQuestion(data.question);
     } catch (e) {
@@ -127,7 +142,8 @@ export default function DiagnoseFlow() {
       <PageShell>
         <SectionTitle as="h1">어떤 식물을 진단할까요?</SectionTitle>
         <p className="mt-2 text-sm leading-relaxed text-soft">
-          상태가 걱정되는 식물을 고르면 몇 가지 질문으로 원인을 찾아드려요.
+          상태가 걱정되는 식물을 고르면 카메라가 찍은 최근 사진과 센서 기록으로 원인을 찾아드려요.
+          카메라 사진이 없으면 몇 가지 질문을 드려요.
         </p>
         <PlantPicker />
       </PageShell>
@@ -136,12 +152,14 @@ export default function DiagnoseFlow() {
 
   const current = Math.min(answers.length + 1, TOTAL);
   const concluding = answers.length >= TOTAL;
+  // 첫 응답 전에는 카메라 진단인지 문답인지 아직 모른다. 진행 막대는 질문이 온 뒤에만
+  const asking = answers.length > 0 || question !== null;
 
   return (
     <PageShell className="max-w-2xl">
       <BackLink href={`/plants/${plantId}`} label="나가기" />
 
-      <div className="mt-6 flex items-center gap-4">
+      {asking && <div className="mt-6 flex items-center gap-4">
         <div className="h-0.5 flex-1 bg-hair">
           <div
             className="h-0.5 bg-ink transition-[width] duration-300"
@@ -151,7 +169,7 @@ export default function DiagnoseFlow() {
         <p className="shrink-0 font-mono text-xs text-soft">
           {current} / {TOTAL}
         </p>
-      </div>
+      </div>}
 
       {error && (
         <>
@@ -170,7 +188,13 @@ export default function DiagnoseFlow() {
       {loading && !error && (
         <Loading
           className="mt-8"
-          label={concluding ? "원인을 정리하는 중..." : "질문을 고르는 중..."}
+          label={
+            concluding
+              ? "원인을 정리하는 중..."
+              : asking
+                ? "질문을 고르는 중..."
+                : "사진과 센서 기록을 살펴보는 중..."
+          }
         />
       )}
 

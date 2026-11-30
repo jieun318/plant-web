@@ -1,4 +1,10 @@
-import type { ObservationStatus, Plant, SensorReading } from "@/types";
+import type {
+  ObservationStatus,
+  Plant,
+  ReadingStats,
+  ReadingSummary,
+  SensorReading,
+} from "@/types";
 
 // 하루 관찰을 만드는 규칙. 화면과 API 가 같이 쓰므로 서버 전용 코드를 넣지 말 것.
 //
@@ -57,6 +63,28 @@ export function averageByDay(readings: SensorReading[]): DayAverage[] {
       count: list.length,
     }))
     .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** 측정 묶음의 평균·최저·최고. 측정이 없으면 null. 진단 근거에 쓴다 */
+export function summarizeReadings(readings: SensorReading[]): ReadingSummary | null {
+  if (readings.length === 0) return null;
+
+  const stats = (values: number[]): ReadingStats => ({
+    avg: round1(values.reduce((sum, v) => sum + v, 0) / values.length),
+    min: Math.min(...values),
+    max: Math.max(...values),
+  });
+
+  const soil = readings
+    .map((r) => r.soil_moisture)
+    .filter((v): v is number => v !== null && v !== undefined);
+
+  return {
+    temp: stats(readings.map((r) => r.temperature)),
+    humidity: stats(readings.map((r) => r.humidity)),
+    soil: soil.length ? stats(soil) : null,
+    count: readings.length,
+  };
 }
 
 function round1(value: number): number {

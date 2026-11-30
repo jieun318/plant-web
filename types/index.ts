@@ -131,7 +131,39 @@ export type DiagnosisResult = {
   title: string;             // 조치 제목, 예: "물을 잠시 멈춰주세요"
   reasons: string[];         // 근거 3줄
   actions: string[];         // 지금 할 일 3개
-  waterIntervalDays: number; // 진단에 맞춘 새 물주기 간격
+  waterIntervalDays: number; // 진단에 맞춘 새 물주기 간격. 0 이면 바꾸지 않는다
+  /** 카메라 사진 진단에만 있다. 사진으로 본 잎 상태 */
+  leafStatus?: LeafStatus;
+  /** leafStatus 가 issue 일 때 어느 잎에 어떤 이상이 어느 정도인지 1~3줄 */
+  leafFindings?: string[];
+};
+
+/** issue 잎 이상이 보임 / ok 이상 없음 / unclear 사진으로 판단 어려움 */
+export type LeafStatus = "issue" | "ok" | "unclear";
+
+export type ReadingStats = { avg: number; min: number; max: number };
+
+/** 최근 며칠 측정의 평균·최저·최고. 흙 수분 센서가 없으면 soil 은 null */
+export type ReadingSummary = {
+  temp: ReadingStats;
+  humidity: ReadingStats;
+  soil: ReadingStats | null;
+  count: number;
+};
+
+/** 진단에 실제로 쓴 재료. 결과 화면에 근거로 보여준다 */
+export type DiagnosisEvidence = {
+  /** camera 파이 카메라 사진 / registered 등록 사진 / none 사진 없음 */
+  source: "camera" | "registered" | "none";
+  photoUrl: string | null;
+  /** 카메라 사진의 촬영 시각 */
+  capturedAt: string | null;
+  latest: Pick<SensorReading, "temperature" | "humidity" | "soil_moisture" | "measured_at"> | null;
+  /** 최근 7일 */
+  week: ReadingSummary | null;
+  /** 흙 수분 판정 기준. 비어 있던 식물은 medium 으로 본다 */
+  waterNeed: WaterNeed;
+  soilDryBelow: number;
 };
 
 // DB: diagnoses 테이블

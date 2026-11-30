@@ -385,7 +385,8 @@ export default function PlantJournalPage({ params }: PageProps<"/plants/[id]">) 
           <div className="mt-[26px] flex flex-wrap items-baseline gap-x-[26px] gap-y-2 text-[13px]">
             <span className="text-soft">필요할 때만</span>
             <Button variant="link" href={`/diagnose?plantId=${plant.id}`}>
-              직접 사진 찍어 진단하기
+              {/* 카메라 사진이 있으면 질문 없이 사진과 센서 기록으로 진단한다 */}
+              {lastPhoto || connected ? "카메라 사진으로 진단하기" : "질문으로 진단하기"}
             </Button>
             <Button variant="link" href={`/plants/${plant.id}/guide`}>
               관리 가이드

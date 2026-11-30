@@ -9,7 +9,18 @@ import ErrorMessage from "@/components/ui/ErrorMessage";
 import Panel from "@/components/ui/Panel";
 import SectionTitle from "@/components/ui/SectionTitle";
 import StatusText from "@/components/ui/StatusText";
+import Caption from "@/components/ui/Caption";
+import InfoRow from "@/components/ui/InfoRow";
+import PhotoFrame from "@/components/ui/PhotoFrame";
 import { apiFetch } from "@/lib/api";
+import { formatDateTime, formatHumidity, formatReading, formatTemp } from "@/lib/format";
+import { WATER_NEED_LABEL } from "@/lib/plant";
+import type {
+  DiagnosisEvidence,
+  DiagnosisResult,
+  LeafStatus,
+  ReadingStats,
+} from "@/types";
 import {
   getDiagnosisServerSnapshot,
   getDiagnosisSnapshot,
@@ -43,6 +54,7 @@ export default function DiagnosisResultPage() {
         body: JSON.stringify({
           result: handoff.result,
           answers: handoff.answers,
+          photoUrl: handoff.photoUrl,
         }),
       });
 
@@ -87,6 +99,12 @@ export default function DiagnosisResultPage() {
       <p className="mt-2">
         <StatusText>{result.cause}</StatusText>
       </p>
+
+      <Evidence
+        result={result}
+        evidence={handoff.evidence ?? null}
+        photoUrl={handoff.photoUrl}
+      />
 
       <Panel title="이렇게 판단했어요" className="mt-9">
         <ReasonList reasons={result.reasons} />
@@ -149,5 +167,108 @@ export default function DiagnosisResultPage() {
         참고용 안내입니다. 상태가 심하면 가까운 화훼농원에 문의하세요.
       </p>
     </PageShell>
+  );
+}
+
+const LEAF_LABEL: Record<LeafStatus, string> = {
+  issue: "잎 이상이 보여요",
+  ok: "이상 없음",
+  unclear: "사진으로 판단 어려움",
+};
+
+const formatPercent = (v: number) => `${Math.round(v)}%`;
+
+function statsText(s: ReadingStats, unit: (v: number) => string): string {
+  return `평균 ${unit(s.avg)} · 최저 ${unit(s.min)} · 최고 ${unit(s.max)}`;
+}
+
+/**
+ * 판단 근거. AI 가 실제로 본 사진과 촬영 시각, 프롬프트에 넣은 측정값을 그대로 보여준다.
+ * 카메라 진단이 아니면 사진만 있다.
+ */
+function Evidence({
+  result,
+  evidence,
+  photoUrl,
+}: {
+  result: DiagnosisResult;
+  evidence: DiagnosisEvidence | null;
+  photoUrl: string | null;
+}) {
+  const src = evidence?.photoUrl ?? photoUrl;
+  const camera = evidence?.source === "camera" ? evidence : null;
+
+  if (!src && !camera) return null;
+
+  const { latest, week } = camera ?? { latest: null, week: null };
+
+  return (
+    <Panel
+      title="판단에 쓴 기록"
+      aside={camera ? "카메라 사진 · 센서" : "등록 사진 · 문답"}
+      className="mt-9"
+    >
+      {src && (
+        <>
+          <PhotoFrame src={src} alt="진단에 쓴 사진" />
+          <Caption
+            left={
+              camera?.capturedAt ? `${formatDateTime(camera.capturedAt)} 촬영` : "등록 사진"
+            }
+          />
+        </>
+      )}
+
+      {result.leafStatus && (
+        <div className="mt-5">
+          <p className="flex items-baseline gap-3 text-sm">
+            <span className="text-soft">사진으로 본 잎</span>
+            {result.leafStatus === "issue" ? (
+              <StatusText>{LEAF_LABEL.issue}</StatusText>
+            ) : (
+              <span className="font-medium text-ink">{LEAF_LABEL[result.leafStatus]}</span>
+            )}
+          </p>
+          {result.leafFindings && result.leafFindings.length > 0 && (
+            <div className="mt-3">
+              <ReasonList reasons={result.leafFindings} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {camera && (
+        <dl className="mt-5">
+          <InfoRow
+            label="최신 측정"
+            value={latest ? formatReading(latest) : "기록 없음"}
+            mono
+          />
+          {latest && (
+            <InfoRow label="측정 시각" value={formatDateTime(latest.measured_at)} mono />
+          )}
+          <InfoRow
+            label="최근 7일 측정"
+            value={week ? `${week.count}회` : "기록 없음"}
+            mono
+          />
+          {week && (
+            <>
+              <InfoRow label="7일 온도" value={statsText(week.temp, formatTemp)} mono />
+              <InfoRow label="7일 습도" value={statsText(week.humidity, formatHumidity)} mono />
+              <InfoRow
+                label="7일 흙 수분"
+                value={week.soil ? statsText(week.soil, formatPercent) : "기록 없음"}
+                mono
+              />
+            </>
+          )}
+          <InfoRow
+            label="흙 수분 기준"
+            value={`${WATER_NEED_LABEL[camera.waterNeed]} · ${camera.soilDryBelow}% 아래면 물 줄 때`}
+          />
+        </dl>
+      )}
+    </Panel>
   );
 }

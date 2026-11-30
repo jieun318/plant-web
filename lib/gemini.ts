@@ -1,5 +1,8 @@
 import { GoogleGenAI } from "@google/genai";
+import { formatDateTime, formatHumidity, formatTemp } from "./format";
+import { WATER_NEED_LABEL } from "./plant";
 import {
+  DIAGNOSE_CAMERA_PROMPT,
   DIAGNOSE_QUESTION_PROMPT,
   DIAGNOSE_RESULT_PROMPT,
   GUIDE_PROMPT,
@@ -8,12 +11,15 @@ import {
 } from "./prompts";
 import type {
   DiagnosisAnswer,
+  DiagnosisEvidence,
   DiagnosisQuestion,
   DiagnosisResult,
   GuideContent,
   GuideTopic,
   IdentifyResult,
+  LeafStatus,
   ObservationComment,
+  ReadingStats,
 } from "@/types";
 
 // 이 파일은 서버에서만 import 할 것.
@@ -144,6 +150,104 @@ export async function concludeDiagnosis(
   return ask<DiagnosisResult>(
     buildParts(DIAGNOSE_RESULT_PROMPT, species, answers, photo)
   );
+}
+
+export type CameraDiagnoseInput = {
+  species: string;
+  photo: Photo;
+  evidence: DiagnosisEvidence;
+  /** 지금 물주기 간격(일). 그대로 두면 되는지 판단하는 기준 */
+  waterInterval: number;
+  tempRange: string | null;
+  humidityRange: string | null;
+};
+
+const LEAF_STATUSES: LeafStatus[] = ["issue", "ok", "unclear"];
+
+const formatPercent = (v: number) => `${Math.round(v)}%`;
+
+function statsLine(label: string, s: ReadingStats, unit: (v: number) => string): string {
+  return `${label} 평균 ${unit(s.avg)} · 최저 ${unit(s.min)} · 최고 ${unit(s.max)}`;
+}
+
+/** 센서 기록을 사람이 읽는 줄로. 없는 값은 "기록 없음" 이라고 분명히 적는다 */
+function evidenceLines(input: CameraDiagnoseInput): string[] {
+  const { evidence: e } = input;
+
+  const lines = [
+    `식물: ${input.species}`,
+    `지금 물주기 간격: ${input.waterInterval}일`,
+    `물 좋아하는 정도: ${WATER_NEED_LABEL[e.waterNeed]} — 흙 수분이 ${e.soilDryBelow}% 아래면 물 줄 때`,
+    `적정 온도: ${input.tempRange ?? "모름"}`,
+    `적정 습도: ${input.humidityRange ?? "모름"}`,
+    `사진 촬영 시각: ${e.capturedAt ? formatDateTime(e.capturedAt) : "모름"}`,
+  ];
+
+  if (e.latest) {
+    const soil =
+      e.latest.soil_moisture === null
+        ? "흙 수분 기록 없음"
+        : `흙 수분 ${formatPercent(e.latest.soil_moisture)}`;
+    lines.push(
+      `최신 측정 (${formatDateTime(e.latest.measured_at)}): 온도 ${formatTemp(e.latest.temperature)}, 습도 ${formatHumidity(e.latest.humidity)}, ${soil}`
+    );
+  } else {
+    lines.push("최신 측정: 기록 없음");
+  }
+
+  if (e.week) {
+    lines.push(
+      `최근 7일 (측정 ${e.week.count}회):`,
+      `- ${statsLine("온도", e.week.temp, formatTemp)}`,
+      `- ${statsLine("습도", e.week.humidity, formatHumidity)}`,
+      e.week.soil ? `- ${statsLine("흙 수분", e.week.soil, formatPercent)}` : "- 흙 수분: 기록 없음"
+    );
+  } else {
+    lines.push("최근 7일: 기록 없음");
+  }
+
+  return lines;
+}
+
+function cleanList(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((v) => String(v ?? "").trim())
+    .filter(Boolean)
+    .slice(0, max);
+}
+
+/**
+ * 질문 없이 카메라 사진과 센서 기록으로 진단한다.
+ * 모델 답은 그대로 믿지 않고 형식을 다듬는다. 결과 화면이 깨지지 않게.
+ */
+export async function diagnoseFromCamera(input: CameraDiagnoseInput): Promise<DiagnosisResult> {
+  const raw = await ask<Record<string, unknown>>([
+    { inlineData: { mimeType: input.photo.mimeType, data: input.photo.base64 } },
+    { text: `${evidenceLines(input).join("\n")}\n\n${DIAGNOSE_CAMERA_PROMPT}` },
+  ]);
+
+  const status = LEAF_STATUSES.includes(raw.leafStatus as LeafStatus)
+    ? (raw.leafStatus as LeafStatus)
+    : "unclear";
+  const leafFindings = status === "issue" ? cleanList(raw.leafFindings, 3) : [];
+  // 이상이 있다면서 무엇인지 못 대면 이상으로 치지 않는다
+  const leafStatus = status === "issue" && leafFindings.length === 0 ? "unclear" : status;
+
+  // 지금 간격과 같으면 바꾸지 않는다 (0). 저장할 때 0 은 건너뛴다
+  const interval = Math.round(Number(raw.waterIntervalDays));
+  const waterIntervalDays =
+    Number.isFinite(interval) && interval > 0 && interval !== input.waterInterval ? interval : 0;
+
+  return {
+    cause: String(raw.cause ?? "").trim() || "원인을 찾기 어려워요",
+    title: String(raw.title ?? "").trim() || "지금 상태를 지켜봐 주세요",
+    reasons: cleanList(raw.reasons, 3),
+    actions: cleanList(raw.actions, 3),
+    waterIntervalDays,
+    leafStatus,
+    leafFindings,
+  };
 }
 
 const TOPIC_LABEL: Record<GuideTopic, string> = {

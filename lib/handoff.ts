@@ -1,4 +1,9 @@
-import type { DiagnosisAnswer, DiagnosisResult, IdentifyResult } from "@/types";
+import type {
+  DiagnosisAnswer,
+  DiagnosisEvidence,
+  DiagnosisResult,
+  IdentifyResult,
+} from "@/types";
 
 // 홈에서 판별한 결과를 /result 로 넘긴다.
 // 상태 라이브러리를 쓰지 않기로 했고 URL 에 담기에는 큰 값이라 sessionStorage 를 쓴다.
@@ -70,6 +75,8 @@ export type DiagnosisHandoff = {
   result: DiagnosisResult;
   answers: DiagnosisAnswer[];
   photoUrl: string | null;
+  /** 판단에 쓴 사진·촬영 시각·측정값. 이 기능 전에 넘어온 결과에는 없다 */
+  evidence?: DiagnosisEvidence | null;
   /** 기록에 저장했는지. 뒤로 와서 한 번 더 저장하지 않게 막는다. */
   saved?: boolean;
 };

@@ -5,6 +5,8 @@ import type { DiagnosisAnswer, DiagnosisResult } from "@/types";
 type Body = {
   result?: DiagnosisResult;
   answers?: DiagnosisAnswer[];
+  /** 진단에 쓴 사진. 카메라 진단이면 그 카메라 사진 */
+  photoUrl?: string | null;
 };
 
 /**
@@ -25,7 +27,7 @@ export async function POST(
     }
 
     const { id } = await ctx.params;
-    const { result, answers = [] }: Body = await req.json();
+    const { result, answers = [], photoUrl }: Body = await req.json();
 
     if (!result) {
       return NextResponse.json(
@@ -45,6 +47,20 @@ export async function POST(
       return NextResponse.json({ error: "없는 식물입니다." }, { status: 404 });
     }
 
+    // 카메라 진단이면 실제로 본 카메라 사진을 남긴다.
+    // 주소를 그대로 믿지 않고 이 식물의 사진인지 확인한다. 아니면 등록 사진.
+    let diagnosisPhoto: string | null = plant.photo_url;
+    if (photoUrl && photoUrl !== plant.photo_url) {
+      const { data: shot } = await supabaseServer
+        .from("plant_snapshots")
+        .select("id")
+        .eq("plant_id", id)
+        .eq("photo_url", photoUrl)
+        .limit(1)
+        .maybeSingle();
+      if (shot) diagnosisPhoto = photoUrl;
+    }
+
     const { error } = await supabaseServer.from("diagnoses").insert({
       plant_id: id,
       cause: result.cause,
@@ -52,7 +68,7 @@ export async function POST(
       reasons: result.reasons,
       actions: result.actions,
       answers,
-      photo_url: plant.photo_url,
+      photo_url: diagnosisPhoto,
     });
 
     if (error) {
