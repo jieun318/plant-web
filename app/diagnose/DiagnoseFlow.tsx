@@ -56,18 +56,66 @@ function handOff(
  */
 async function postDiagnose(
   plantId: string,
-  answers: DiagnosisAnswer[]
+  answers: DiagnosisAnswer[],
+  requestedAt: string | null
 ): Promise<StepResponse> {
   const res = await apiFetch("/api/diagnose", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ plantId, answers }),
+    body: JSON.stringify({ plantId, answers, requestedAt }),
   });
 
   const data = await res.json();
   if (!res.ok) throw new Error(data.error ?? "진단에 실패했습니다.");
 
   return data as StepResponse;
+}
+
+/** 기기가 사진을 찍어 올리기를 기다리는 최대 시간. 넘으면 마지막 사진으로 진단한다 */
+const CAPTURE_WAIT_MS = 60_000;
+/** 새 사진이 올라왔는지 확인하는 간격 */
+const CAPTURE_CHECK_MS = 3_000;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 기기에 "지금 찍어 주세요" 를 요청하고 새 사진이 올라올 때까지 기다린다 (최대 60초).
+ * 요청 시각을 돌려준다. 기기가 없거나 꺼져 있어 요청하지 못했으면 null — 기다리지 않는다.
+ * 새 사진이 왔는지는 진단 서버가 요청 시각과 비교해 다시 정한다.
+ */
+async function captureNow(
+  plantId: string,
+  onWaiting: () => void,
+  isAlive: () => boolean
+): Promise<string | null> {
+  let requestedAt: string;
+
+  try {
+    const res = await apiFetch(`/api/plants/${plantId}/capture`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok || data.status !== "requested") return null;
+    requestedAt = data.requestedAt;
+  } catch {
+    // 요청을 못 해도 마지막 사진으로 진단은 할 수 있다
+    return null;
+  }
+
+  onWaiting();
+
+  const deadline = Date.now() + CAPTURE_WAIT_MS;
+  while (Date.now() < deadline && isAlive()) {
+    await sleep(CAPTURE_CHECK_MS);
+    try {
+      const res = await apiFetch(
+        `/api/plants/${plantId}/capture?since=${encodeURIComponent(requestedAt)}`
+      );
+      if (res.ok && (await res.json()).ready) break;
+    } catch {
+      // 한 번 못 물어봐도 다음 차례에 다시 본다
+    }
+  }
+
+  return requestedAt;
 }
 
 function message(e: unknown) {
@@ -82,8 +130,13 @@ export default function DiagnoseFlow() {
   const [question, setQuestion] = useState<DiagnosisQuestion | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // 기기가 지금 사진을 찍는 중인지
+  const [capturing, setCapturing] = useState(false);
+  // 촬영을 요청한 시각. 다시 시도할 때도 같은 시각으로 진단한다
+  const [requestedAt, setRequestedAt] = useState<string | null>(null);
 
-  // 첫 요청. 카메라 사진이 있으면 질문 없이 바로 결론이 온다. 없으면 첫 질문이 온다.
+  // 첫 요청. 기기에 지금 찍기를 요청하고 기다린 뒤 진단한다.
+  // 카메라 사진이 있으면 질문 없이 바로 결론이 온다. 없으면 첫 질문이 온다.
   useEffect(() => {
     if (!plantId) return;
 
@@ -91,7 +144,18 @@ export default function DiagnoseFlow() {
 
     (async () => {
       try {
-        const data = await postDiagnose(plantId, []);
+        const at = await captureNow(
+          plantId,
+          () => {
+            if (alive) setCapturing(true);
+          },
+          () => alive
+        );
+        if (!alive) return;
+        setCapturing(false);
+        setRequestedAt(at);
+
+        const data = await postDiagnose(plantId, [], at);
         if (!alive) return;
         if (handOff(router, plantId, data, [])) return;
         if (data.question) setQuestion(data.question);
@@ -125,7 +189,7 @@ export default function DiagnoseFlow() {
     setError(null);
 
     try {
-      const data = await postDiagnose(plantId, next);
+      const data = await postDiagnose(plantId, next, requestedAt);
 
       if (handOff(router, plantId, data, next)) return;
 
@@ -189,7 +253,9 @@ export default function DiagnoseFlow() {
         <Loading
           className="mt-8"
           label={
-            concluding
+            capturing
+              ? "기기가 사진을 찍는 중... (최대 1분)"
+              : concluding
               ? "원인을 정리하는 중..."
               : asking
                 ? "질문을 고르는 중..."

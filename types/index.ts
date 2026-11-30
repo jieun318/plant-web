@@ -163,6 +163,13 @@ export type DiagnosisEvidence = {
   photoUrl: string | null;
   /** 카메라 사진의 촬영 시각 */
   capturedAt: string | null;
+  /**
+   * 카메라 진단에서 사진이 방금 찍은 것인지. 서버가 요청 시각과 사진이 올라온 시각으로 정한다
+   *   fresh        진단 버튼을 누른 뒤 기기가 새로 찍었다
+   *   no-response  기기가 꺼져 있거나 60초 안에 사진이 안 와서 마지막 사진을 썼다
+   *   no-device    연결된 기기가 없어 마지막 사진을 썼다
+   */
+  capture?: "fresh" | "no-response" | "no-device";
   latest: Pick<SensorReading, "temperature" | "humidity" | "soil_moisture" | "measured_at"> | null;
   /** 최근 7일 */
   week: ReadingSummary | null;

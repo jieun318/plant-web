@@ -1,6 +1,7 @@
 """식물집사 관찰 기기.
 
 10분마다 온습도(+ 흙 수분)를 재고, 정해진 시각에 사진을 찍어 서버로 보낸다.
+웹에서 "카메라 사진으로 진단하기" 를 누르면 10초 안에 요청을 받아 바로 한 장 찍어 보낸다.
 흙 수분 센서(ADS1115 A0)가 없으면 온습도만 보낸다.
 서버 주소와 토큰은 같은 폴더의 .env 에서 읽는다.
 
@@ -17,6 +18,7 @@ import os
 import shutil
 import statistics
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -89,6 +91,15 @@ SOIL_WET_V = float(ENV.get("SOIL_WET_V", "1.21"))
 SOIL_SAMPLES = 5
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+
+# 웹의 "카메라 사진으로 진단하기" 가 남긴 촬영 요청을 이 간격(초)으로 확인한다.
+# 웹은 60초만 기다린다. 10초면 요청 후 늦어도 10초 안에 찍기 시작한다.
+# 하루 8,640번 서버를 부른다 (한 달 약 26만 번) — Vercel 무료 한도(월 100만 번) 안이다.
+# 5초 아래로 내리지 말 것. 서버 쪽 lib/capture.ts 의 DEVICE_POLL_SEC 와 맞춘다.
+CAPTURE_POLL_SEC = max(5, min(10, int(ENV.get("CAPTURE_POLL_SEC", "10"))))
+
+# 정시 촬영과 요청 촬영이 겹쳐도 카메라는 한 번에 하나만 연다
+CAMERA_LOCK = threading.Lock()
 
 
 def log(*parts) -> None:
@@ -360,26 +371,78 @@ def do_reading() -> None:
         log(f"{text} — 보관함에 쌓아둠")
 
 
-def do_photo() -> None:
-    captured_at = now_iso()
-    path = HERE / "latest.jpg"
+def do_photo(reason: str = "정시") -> None:
+    # 정시 촬영(본 스레드)과 요청 촬영(확인 스레드)이 같은 카메라와 latest.jpg 를 쓴다
+    with CAMERA_LOCK:
+        captured_at = now_iso()
+        path = HERE / "latest.jpg"
 
-    if not take_photo(path):
-        return
+        if not take_photo(path):
+            return
 
-    result = send_photo(path, captured_at)
-    if result == RETRY:
-        queue_photo(path, captured_at)
-        log("사진 — 보관함에 쌓아둠")
-    else:
-        if result == OK:
-            log("사진 전송")
-        path.unlink(missing_ok=True)
+        result = send_photo(path, captured_at)
+        if result == RETRY:
+            queue_photo(path, captured_at)
+            log(f"사진({reason}) — 보관함에 쌓아둠")
+        else:
+            if result == OK:
+                log(f"사진({reason}) 전송")
+            path.unlink(missing_ok=True)
+
+
+# ── 촬영 요청 ───────────────────────────────────────────────────────
+def capture_requested() -> bool | None:
+    """서버에 촬영 요청이 있는지 묻는다. 묻지 못했으면 None.
+
+    이 요청이 기기의 "마지막 연결 시각" 도 갱신한다. 웹은 그것으로 기기가 켜져 있는지 안다.
+    """
+    try:
+        res = requests.get(f"{SERVER}/api/device/capture", headers=HEADERS, timeout=10)
+    except requests.RequestException:
+        return None
+
+    if not res.ok:
+        return None
+
+    try:
+        return bool(res.json().get("capture"))
+    except ValueError:
+        return None
+
+
+def watch_capture_requests() -> None:
+    """촬영 요청을 CAPTURE_POLL_SEC 마다 확인하고, 있으면 바로 찍어 올린다.
+
+    측정(센서를 여러 번 읽느라 20초 넘게 걸린다)과 따로 돌아야 요청을 늦게 받지 않는다.
+    사진이 올라가면 서버가 요청을 지운다. 그게 요청 완료 처리다.
+    """
+    reachable = True
+
+    while True:
+        try:
+            requested = capture_requested()
+
+            # 연결이 끊기거나 돌아올 때만 남긴다. 10초마다 같은 줄을 찍지 않는다.
+            if (requested is not None) != reachable:
+                reachable = requested is not None
+                log("촬영 요청 확인 " + ("다시 연결됨" if reachable else "실패 — 계속 시도합니다"))
+
+            if requested:
+                log("촬영 요청 받음")
+                do_photo("요청")
+        except Exception as e:
+            # 이 스레드가 죽으면 요청을 영영 못 받는다. 무슨 일이 있어도 계속 돈다.
+            log("촬영 요청 처리 실패:", e)
+
+        time.sleep(CAPTURE_POLL_SEC)
 
 
 def main() -> None:
     log(f"관찰 시작 · 서버 {SERVER}")
-    log(f"온습도 {INTERVAL_MIN}분 간격 · 사진 {PHOTO_HOURS} 시")
+    log(f"온습도 {INTERVAL_MIN}분 간격 · 사진 {PHOTO_HOURS} 시 · 촬영 요청 {CAPTURE_POLL_SEC}초마다 확인")
+
+    # 본 스레드가 끝나면(Ctrl+C) 같이 끝나도록 daemon 으로 둔다
+    threading.Thread(target=watch_capture_requests, name="capture", daemon=True).start()
 
     last_reading_slot = None
     last_photo_hour = None

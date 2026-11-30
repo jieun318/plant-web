@@ -56,7 +56,26 @@ async function loadSensorEvidence(plantId: string) {
 type Body = {
   plantId?: string;
   answers?: DiagnosisAnswer[];
+  /** 진단 버튼으로 촬영을 요청한 시각 (POST /api/plants/[id]/capture). 요청하지 못했으면 없다 */
+  requestedAt?: string | null;
 };
+
+/**
+ * 쓴 사진이 방금 찍은 것인지. 클라이언트 말을 믿지 않고 사진이 서버에 올라온 시각으로 정한다.
+ * 사진 기록이 남아 있어도 기기 연결을 해제했으면 no-device.
+ */
+function captureState(
+  uploadedAt: string,
+  requestedAt: string | null,
+  hasDevice: boolean
+): DiagnosisEvidence["capture"] {
+  if (!hasDevice) return "no-device";
+
+  const requested = requestedAt ? new Date(requestedAt).getTime() : NaN;
+  if (!Number.isNaN(requested) && new Date(uploadedAt).getTime() >= requested) return "fresh";
+
+  return "no-response";
+}
 
 /**
  * POST /api/diagnose
@@ -73,7 +92,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { plantId, answers = [] }: Body = await req.json();
+    const { plantId, answers = [], requestedAt = null }: Body = await req.json();
 
     if (!plantId) {
       return NextResponse.json(
@@ -97,14 +116,17 @@ export async function POST(req: NextRequest) {
 
     const waterNeed = plant.water_need ?? "medium";
 
-    // 파이 카메라 최신 사진
-    const { data: latestShot } = await supabaseServer
-      .from("plant_snapshots")
-      .select("photo_url, captured_at")
-      .eq("plant_id", plantId)
-      .order("captured_at", { ascending: false })
-      .limit(1)
-      .maybeSingle<{ photo_url: string; captured_at: string }>();
+    // 파이 카메라 최신 사진. 진단 버튼으로 방금 찍었다면 그 사진이 가장 최근이다
+    const [{ data: latestShot }, { data: device }] = await Promise.all([
+      supabaseServer
+        .from("plant_snapshots")
+        .select("photo_url, captured_at, created_at")
+        .eq("plant_id", plantId)
+        .order("captured_at", { ascending: false })
+        .limit(1)
+        .maybeSingle<{ photo_url: string; captured_at: string; created_at: string }>(),
+      supabaseServer.from("devices").select("id").eq("plant_id", plantId).maybeSingle(),
+    ]);
 
     // 카메라 사진이 있으면 질문 없이 사진과 센서 기록으로 바로 진단한다.
     // 질문에 이미 답하기 시작했으면 끝까지 문답으로 간다 (중간에 방식이 바뀌지 않게).
@@ -120,6 +142,7 @@ export async function POST(req: NextRequest) {
           source: "camera",
           photoUrl: latestShot.photo_url,
           capturedAt: latestShot.captured_at,
+          capture: captureState(latestShot.created_at, requestedAt, Boolean(device)),
           latest: sensors.latest,
           week: sensors.week,
           waterNeed,

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { clearCapture } from "@/lib/capture";
 import { authenticateDevice, cleanMeasuredAt } from "@/lib/device";
 import { imageMimeType, withImageType } from "@/lib/image";
 import { removePhotos, supabaseServer, uploadPhoto } from "@/lib/supabase-server";
@@ -84,6 +85,9 @@ export async function POST(req: NextRequest) {
       await removePhotos([photoUrl]);
       return NextResponse.json({ ok: true, duplicate: true });
     }
+
+    // 웹이 "지금 찍어 주세요" 를 남겨 두었다면 이 사진이 그 요청을 채운다
+    await clearCapture(device.id);
 
     return NextResponse.json({ ok: true, photoUrl }, { status: 201 });
   } catch (e) {

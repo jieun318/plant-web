@@ -189,6 +189,19 @@ function statsText(s: ReadingStats, unit: (v: number) => string): string {
   return `평균 ${unit(s.avg)} · 최저 ${unit(s.min)} · 최고 ${unit(s.max)}`;
 }
 
+/** 방금 찍은 사진이 아니면 왜 마지막 사진을 썼는지 알린다 */
+function captureNotice(evidence: DiagnosisEvidence): string | null {
+  const shot = evidence.capturedAt ? `${formatDateTime(evidence.capturedAt)} 촬영` : "촬영 시각 모름";
+
+  if (evidence.capture === "no-response") {
+    return `기기가 응답하지 않아 마지막 사진(${shot})으로 진단했어요`;
+  }
+  if (evidence.capture === "no-device") {
+    return `연결된 기기가 없어 마지막 사진(${shot})으로 진단했어요`;
+  }
+  return null;
+}
+
 /**
  * 판단 근거. AI 가 실제로 본 사진과 촬영 시각, 프롬프트에 넣은 측정값을 그대로 보여준다.
  * 카메라 진단이 아니면 사진만 있다.
@@ -208,6 +221,7 @@ function Evidence({
   if (!src && !camera) return null;
 
   const { latest, week } = camera ?? { latest: null, week: null };
+  const notice = camera ? captureNotice(camera) : null;
 
   return (
     <Panel
@@ -215,6 +229,8 @@ function Evidence({
       aside={camera ? "카메라 사진 · 센서" : "등록 사진 · 문답"}
       className="mt-9"
     >
+      {notice && <p className="mb-3 text-sm leading-relaxed text-ink">{notice}</p>}
+
       {src && (
         <>
           <PhotoFrame src={src} alt="진단에 쓴 사진" />
