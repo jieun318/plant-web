@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type ChangeEvent } from "react";
-import DeviceShooter from "@/components/DeviceShooter";
+import DeviceShooter, { NO_RESPONSE } from "@/components/DeviceShooter";
 import { buttonClass } from "@/components/ui/Button";
 import ErrorMessage from "@/components/ui/ErrorMessage";
 import { apiFetch } from "@/lib/api";
 import { saveIdentify } from "@/lib/handoff";
+import { useDeviceWatch } from "@/lib/useDeviceWatch";
 import { fileToDataUrl, imageMimeType, resizeImage, withImageType } from "@/lib/image";
 import type { IdentifyResult } from "@/types";
 
@@ -50,6 +51,13 @@ export default function PhotoUpload({
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // 등록 화면을 보는 동안 기기를 빠른 모드로 두고, 켜져 있는 기기를 받는다
+  const devices = useDeviceWatch({ enabled: deviceCapture });
+  const online = devices?.filter((d) => d.online) ?? [];
+  const viaDevice = deviceCapture && online.length > 0;
+  // 기기가 있는데 다 꺼져 있을 때만 알린다. 기기가 없는 사람(폰)에게는 필요 없는 말이다
+  const deviceDown = deviceCapture && Boolean(devices?.length) && online.length === 0;
+
   async function handle(file: File | undefined) {
     if (!file || loading) return;
 
@@ -70,8 +78,10 @@ export default function PhotoUpload({
       const form = new FormData();
       form.append("photo", resized);
 
+      const started = performance.now();
       const res = await identify(form);
       const data = await res.json();
+      console.info(`[판별] AI 판단 ${((performance.now() - started) / 1000).toFixed(1)}s`);
 
       if (!res.ok) {
         setError(data.error ?? "판별에 실패했습니다.");
@@ -156,16 +166,33 @@ export default function PhotoUpload({
         }`}
       >
         <p className="text-sm font-medium text-ink">
-          {loading ? "사진을 살펴보는 중입니다" : "사진을 여기에 끌어다 놓으세요"}
+          {loading ? "AI가 사진을 판별하는 중입니다" : "사진을 여기에 끌어다 놓으세요"}
         </p>
         <p className="mt-1 font-mono text-[11px] text-soft">JPG, PNG, HEIC · 10MB 이하</p>
 
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
-          {picker}
-          {shooter}
-        </div>
+        {viaDevice ? (
+          // 기기가 켜져 있으면 "카메라로 찍기" 가 기기 카메라로 찍는다. 사진 파일은 작은 링크로
+          <div className="mt-6 flex flex-col items-center gap-3">
+            <DeviceShooter devices={online} onPhoto={handle} busy={loading} />
+            <label className="cursor-pointer text-xs text-soft underline underline-offset-4 hover:text-ink">
+              사진 파일 올리기
+              <input
+                type="file"
+                accept="image/*,.heic,.heif"
+                disabled={loading}
+                onChange={pick}
+                className="sr-only"
+              />
+            </label>
+          </div>
+        ) : (
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
+            {picker}
+            {shooter}
+          </div>
+        )}
 
-        {deviceCapture && <DeviceShooter onPhoto={handle} disabled={loading} />}
+        {deviceDown && <p className="mt-4 text-xs leading-relaxed text-soft">{NO_RESPONSE}</p>}
       </div>
 
       {error && <ErrorMessage className="mt-4">{error}</ErrorMessage>}

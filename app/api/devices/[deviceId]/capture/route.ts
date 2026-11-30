@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   isDeviceOnline,
   isRequestId,
+  registerStage,
   requestRegisterCapture,
   takeRegisterPhoto,
 } from "@/lib/capture";
@@ -60,7 +61,8 @@ export async function POST(
 
 /**
  * GET /api/devices/[deviceId]/capture?request=<요청 id> — 찍은 사진을 가져간다
- * 아직이면 204. 왔으면 사진 그대로 (200, image/*). 한 번 가져가면 서버에서 지워진다.
+ * 왔으면 사진 그대로 (200, image/*). 한 번 가져가면 서버에서 지워진다.
+ * 아직이면 202 { stage }  sent 요청 전달됨 / shooting 기기가 알아채고 찍는 중
  */
 export async function GET(
   req: NextRequest,
@@ -81,7 +83,11 @@ export async function GET(
     }
 
     const photo = await takeRegisterPhoto(deviceId, requestId);
-    if (!photo) return new NextResponse(null, { status: 204 });
+    if (!photo) {
+      // 요청이 사라졌는데 사진도 없으면 업로드가 막 끝나는 중이다. 촬영 중으로 둔다
+      const stage = (await registerStage(deviceId, requestId)) ?? "shooting";
+      return NextResponse.json({ stage }, { status: 202, headers: { "Cache-Control": "no-store" } });
+    }
 
     return new NextResponse(photo, {
       headers: {

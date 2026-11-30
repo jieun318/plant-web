@@ -28,6 +28,7 @@ import {
 import { wasPlantDeleted } from "@/lib/handoff";
 import { STATUS_LABEL, dateKeyDaysAgo, hasRange, type DayAverage } from "@/lib/observation";
 import { SOIL_DRY_BELOW, WATER_NEED_LABEL, needsWater } from "@/lib/plant";
+import { useDeviceWatch } from "@/lib/useDeviceWatch";
 import {
   EARLY_WARN_COUNT,
   EARLY_WINDOW_DAYS,
@@ -191,6 +192,8 @@ export default function PlantJournalPage({ params }: PageProps<"/plants/[id]">) 
   const observations = journal?.observations ?? [];
   const todayObservation = observations.find((o) => o.date === journal?.today);
   const connected = Boolean(journal?.device);
+  // 이 페이지를 보는 동안 기기를 빠른 모드로. 진단 버튼을 누르면 기기가 거의 바로 찍는다
+  useDeviceWatch({ plantId: id, enabled: connected });
   const rows = journalRows(id, observations, logs, plant, expanded);
   const lastPhoto = journal?.photos.at(-1);
 

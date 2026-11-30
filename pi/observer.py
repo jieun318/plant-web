@@ -1,7 +1,8 @@
 """식물집사 관찰 기기.
 
 10분마다 온습도(+ 흙 수분)를 재고, 정해진 시각에 사진을 찍어 서버로 보낸다.
-웹에서 "카메라 사진으로 진단하기" 를 누르면 10초 안에 요청을 받아 바로 한 장 찍어 보낸다.
+웹에서 진단 버튼이나 식물 추가의 "카메라로 찍기" 를 누르면 요청을 받아 바로 한 장 찍어 보낸다.
+평소에는 10초마다, 누가 그 화면을 보고 있으면 2초마다 요청을 확인하고 카메라를 켜 둔다.
 흙 수분 센서(ADS1115 A0)가 없으면 온습도만 보낸다.
 서버 주소와 토큰은 같은 폴더의 .env 에서 읽는다.
 
@@ -92,11 +93,28 @@ SOIL_SAMPLES = 5
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 
-# 웹의 "카메라 사진으로 진단하기" 가 남긴 촬영 요청을 이 간격(초)으로 확인한다.
-# 웹은 60초만 기다린다. 10초면 요청 후 늦어도 10초 안에 찍기 시작한다.
-# 하루 8,640번 서버를 부른다 (한 달 약 26만 번) — Vercel 무료 한도(월 100만 번) 안이다.
+# 웹(진단 버튼, 식물 추가의 "카메라로 찍기")이 남긴 촬영 요청을 이 간격(초)으로 확인한다.
+# 평소 10초면 하루 8,640번 (한 달 약 26만 번) — Vercel 무료 한도(월 100만 번) 안이다.
 # 5초 아래로 내리지 말 것. 서버 쪽 lib/capture.ts 의 DEVICE_POLL_SEC 와 맞춘다.
 CAPTURE_POLL_SEC = max(5, min(10, int(ENV.get("CAPTURE_POLL_SEC", "10"))))
+
+# 누가 등록 화면이나 식물 페이지를 보고 있으면 서버가 fast 로 알려준다. 그동안만 2초마다 확인한다.
+# 웹은 5분 동안 손대지 않은 화면은 알리지 않고, 서버는 45초 뒤 fast 를 끈다.
+# 화면 하나를 방치해도 빠른 모드는 6분이 안 된다 (2초 × 6분 = 약 180번).
+FAST_POLL_SEC = 2
+
+# 빠른 모드 동안 카메라를 켜 둔다. 켜는 데 1~2초, 노출 잡는 데 1초가 들어서
+# 켜 둔 카메라로 찍으면 버튼을 누른 뒤 1초 안에 찍힌다. 0 이면 매번 켜고 끈다.
+KEEP_CAMERA_WARM = ENV.get("KEEP_CAMERA_WARM", "1") != "0"
+
+# 요청 사진(판별·진단용). 크기는 정시 사진과 같은 1280×960 (긴 변 1280 — 판별에 충분하다).
+# 정시 사진은 그대로 두고 요청 사진만 압축을 조금 더 해서 업로드를 줄인다.
+REQUEST_JPEG_QUALITY = 85
+# 카메라를 새로 켜서 요청 사진을 찍을 때 노출이 잡히기를 기다리는 시간.
+# 정시 사진(2초)보다 짧다. 빠른 모드에서는 켜 둔 카메라를 써서 이 대기도 없다.
+REQUEST_SETTLE_SEC = 1
+
+PHOTO_SIZE = (1280, 960)
 
 # 정시 촬영과 요청 촬영이 겹쳐도 카메라는 한 번에 하나만 연다
 CAMERA_LOCK = threading.Lock()
@@ -185,13 +203,13 @@ def read_soil() -> int | None:
 
 
 def take_photo(path: Path) -> bool:
-    """카메라로 한 장 찍어 path 에 저장한다."""
+    """정시 사진. 카메라를 켜서 한 장 찍어 path 에 저장한다. 화질은 예전 그대로."""
     from picamera2 import Picamera2
 
     camera = Picamera2()
 
     try:
-        camera.configure(camera.create_still_configuration(main={"size": (1280, 960)}))
+        camera.configure(camera.create_still_configuration(main={"size": PHOTO_SIZE}))
         camera.start()
         # 밝기와 초점이 잡힐 시간을 준다
         time.sleep(2)
@@ -202,6 +220,80 @@ def take_photo(path: Path) -> bool:
         return False
     finally:
         camera.close()
+
+
+# 빠른 모드 동안 켜 둔 카메라. CAMERA_LOCK 을 잡고서만 만진다.
+_warm_camera = None
+
+
+def open_camera(settle_sec: float):
+    """카메라를 켜고 노출이 잡히기를 기다린다. 요청 사진용 압축률을 맞춰 둔다."""
+    from picamera2 import Picamera2
+
+    camera = Picamera2()
+    try:
+        camera.configure(camera.create_still_configuration(main={"size": PHOTO_SIZE}))
+        camera.options["quality"] = REQUEST_JPEG_QUALITY
+        camera.start()
+        time.sleep(settle_sec)
+        return camera
+    except Exception:
+        camera.close()
+        raise
+
+
+def warm_up() -> None:
+    """빠른 모드에 들어가면 카메라를 켜 둔다. 이미 켜져 있으면 그대로. CAMERA_LOCK 안에서 부른다."""
+    global _warm_camera
+    if _warm_camera is not None or not KEEP_CAMERA_WARM:
+        return
+
+    try:
+        _warm_camera = open_camera(REQUEST_SETTLE_SEC)
+        log("빠른 모드 · 카메라 켜 둠")
+    except Exception as e:
+        log("카메라를 켜 두지 못했습니다 — 요청이 오면 그때 켭니다:", e)
+        _warm_camera = None
+
+
+def cool_down() -> None:
+    """켜 둔 카메라를 끈다. 정시 촬영 전과 빠른 모드가 끝날 때. CAMERA_LOCK 안에서 부른다."""
+    global _warm_camera
+    if _warm_camera is None:
+        return
+
+    try:
+        _warm_camera.close()
+    except Exception as e:
+        log("카메라 끄기 실패:", e)
+    _warm_camera = None
+    log("카메라 끔")
+
+
+def shoot_request(path: Path) -> str | None:
+    """요청 사진을 찍는다. 켜 둔 카메라가 있으면 바로, 없으면 켜서. 어떻게 찍었는지 돌려준다.
+
+    CAMERA_LOCK 안에서 부른다. 실패하면 None.
+    """
+    if _warm_camera is not None:
+        try:
+            _warm_camera.capture_file(str(path))
+            return "켜 둔 카메라"
+        except Exception as e:
+            log("켜 둔 카메라로 찍지 못했습니다 — 다시 켭니다:", e)
+            cool_down()
+
+    camera = None
+    try:
+        camera = open_camera(REQUEST_SETTLE_SEC)
+        camera.capture_file(str(path))
+        return "카메라 켜서"
+    except Exception as e:
+        log("사진 촬영 실패:", e)
+        return None
+    finally:
+        if camera is not None:
+            camera.close()
 
 
 # ── 보내기 ──────────────────────────────────────────────────────────
@@ -371,29 +463,65 @@ def do_reading() -> None:
         log(f"{text} — 보관함에 쌓아둠")
 
 
-def do_photo(reason: str = "정시") -> None:
-    # 정시 촬영(본 스레드)과 요청 촬영(확인 스레드)이 같은 카메라와 latest.jpg 를 쓴다
+def finish_photo(path: Path, captured_at: str, reason: str) -> str:
+    """찍은 사진을 보낸다. 못 보내면 보관함에 쌓는다. 보낸 결과를 돌려준다."""
+    result = send_photo(path, captured_at)
+    if result == RETRY:
+        queue_photo(path, captured_at)
+        log(f"사진({reason}) — 보관함에 쌓아둠")
+    else:
+        path.unlink(missing_ok=True)
+    return result
+
+
+def do_photo() -> None:
+    """정시 사진 (10·12·14·16시). 화질과 노출 대기는 예전 그대로."""
+    # 정시 촬영(본 스레드)과 요청 촬영(확인 스레드)이 같은 카메라를 쓴다
     with CAMERA_LOCK:
+        # 빠른 모드로 켜 둔 카메라가 있으면 끄고 정시 설정으로 새로 켠다
+        cool_down()
+
         captured_at = now_iso()
         path = HERE / "latest.jpg"
 
         if not take_photo(path):
             return
 
-        result = send_photo(path, captured_at)
-        if result == RETRY:
-            queue_photo(path, captured_at)
-            log(f"사진({reason}) — 보관함에 쌓아둠")
-        else:
-            if result == OK:
-                log(f"사진({reason}) 전송")
-            path.unlink(missing_ok=True)
+        if finish_photo(path, captured_at, "정시") == OK:
+            log("사진(정시) 전송")
+
+
+def do_request_photo(age_ms) -> None:
+    """요청 사진. 단계별 시간을 남긴다: 요청 알아채기 / 카메라 켜고 찍기 / 사진 처리·업로드."""
+    noticed = f"{age_ms / 1000:.1f}s" if isinstance(age_ms, (int, float)) else "?"
+
+    with CAMERA_LOCK:
+        captured_at = now_iso()
+        path = HERE / "request.jpg"
+
+        started = time.monotonic()
+        how = shoot_request(path)
+        shot = time.monotonic()
+        if how is None:
+            return
+
+        size_kb = path.stat().st_size // 1024
+        result = finish_photo(path, captured_at, "요청")
+        sent = time.monotonic()
+
+    if result == OK:
+        log(
+            f"사진(요청) 전송 · 요청 알아채기 {noticed}"
+            f" · 촬영 {shot - started:.1f}s ({how})"
+            f" · 업로드 {sent - shot:.1f}s ({size_kb}KB)"
+        )
 
 
 # ── 촬영 요청 ───────────────────────────────────────────────────────
-def capture_requested() -> bool | None:
+def check_capture() -> dict | None:
     """서버에 촬영 요청이 있는지 묻는다. 묻지 못했으면 None.
 
+    응답: {"capture": 찍을 요청이 있다, "fast": 누가 화면을 보고 있다, "ageMs": 요청이 남은 지 몇 ms}
     이 요청이 기기의 "마지막 연결 시각" 도 갱신한다. 웹은 그것으로 기기가 켜져 있는지 안다.
     """
     try:
@@ -405,41 +533,56 @@ def capture_requested() -> bool | None:
         return None
 
     try:
-        return bool(res.json().get("capture"))
+        data = res.json()
     except ValueError:
         return None
 
+    return data if isinstance(data, dict) else None
+
 
 def watch_capture_requests() -> None:
-    """촬영 요청을 CAPTURE_POLL_SEC 마다 확인하고, 있으면 바로 찍어 올린다.
+    """촬영 요청을 확인하고, 있으면 바로 찍어 올린다.
 
+    평소 CAPTURE_POLL_SEC(10초)마다, 누가 화면을 보고 있으면 FAST_POLL_SEC(2초)마다 묻는다.
+    빠른 모드 동안은 카메라를 켜 두어 요청이 오면 바로 찍는다.
     측정(센서를 여러 번 읽느라 20초 넘게 걸린다)과 따로 돌아야 요청을 늦게 받지 않는다.
     사진이 올라가면 서버가 요청을 지운다. 그게 요청 완료 처리다.
     """
     reachable = True
+    fast = False
 
     while True:
         try:
-            requested = capture_requested()
+            status = check_capture()
 
-            # 연결이 끊기거나 돌아올 때만 남긴다. 10초마다 같은 줄을 찍지 않는다.
-            if (requested is not None) != reachable:
-                reachable = requested is not None
+            # 연결이 끊기거나 돌아올 때만 남긴다. 몇 초마다 같은 줄을 찍지 않는다.
+            if (status is not None) != reachable:
+                reachable = status is not None
                 log("촬영 요청 확인 " + ("다시 연결됨" if reachable else "실패 — 계속 시도합니다"))
 
-            if requested:
-                log("촬영 요청 받음")
-                do_photo("요청")
+            now_fast = bool(status and status.get("fast"))
+            if now_fast != fast:
+                fast = now_fast
+                log(f"빠른 모드 {'켜짐' if fast else '꺼짐'} · {FAST_POLL_SEC if fast else CAPTURE_POLL_SEC}초마다 확인")
+
+            with CAMERA_LOCK:
+                if fast:
+                    warm_up()
+                else:
+                    cool_down()
+
+            if status and status.get("capture"):
+                do_request_photo(status.get("ageMs"))
         except Exception as e:
             # 이 스레드가 죽으면 요청을 영영 못 받는다. 무슨 일이 있어도 계속 돈다.
             log("촬영 요청 처리 실패:", e)
 
-        time.sleep(CAPTURE_POLL_SEC)
+        time.sleep(FAST_POLL_SEC if fast else CAPTURE_POLL_SEC)
 
 
 def main() -> None:
     log(f"관찰 시작 · 서버 {SERVER}")
-    log(f"온습도 {INTERVAL_MIN}분 간격 · 사진 {PHOTO_HOURS} 시 · 촬영 요청 {CAPTURE_POLL_SEC}초마다 확인")
+    log(f"온습도 {INTERVAL_MIN}분 간격 · 사진 {PHOTO_HOURS} 시 · 촬영 요청 {CAPTURE_POLL_SEC}초(화면을 보는 중이면 {FAST_POLL_SEC}초)마다 확인")
 
     # 본 스레드가 끝나면(Ctrl+C) 같이 끝나도록 daemon 으로 둔다
     threading.Thread(target=watch_capture_requests, name="capture", daemon=True).start()

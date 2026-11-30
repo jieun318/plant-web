@@ -74,7 +74,10 @@ async function postDiagnose(
 /** 기기가 사진을 찍어 올리기를 기다리는 최대 시간. 넘으면 마지막 사진으로 진단한다 */
 const CAPTURE_WAIT_MS = 60_000;
 /** 새 사진이 올라왔는지 확인하는 간격 */
-const CAPTURE_CHECK_MS = 3_000;
+const CAPTURE_CHECK_MS = 1_000;
+
+/** 기기 촬영의 지금 단계. sent 요청 전달됨 / shooting 기기가 알아채고 찍는 중 */
+type CaptureStage = "sent" | "shooting";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -85,10 +88,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 async function captureNow(
   plantId: string,
-  onWaiting: () => void,
+  onStage: (stage: CaptureStage) => void,
   isAlive: () => boolean
 ): Promise<string | null> {
   let requestedAt: string;
+  const started = performance.now();
 
   try {
     const res = await apiFetch(`/api/plants/${plantId}/capture`, { method: "POST" });
@@ -100,7 +104,7 @@ async function captureNow(
     return null;
   }
 
-  onWaiting();
+  onStage("sent");
 
   const deadline = Date.now() + CAPTURE_WAIT_MS;
   while (Date.now() < deadline && isAlive()) {
@@ -109,12 +113,20 @@ async function captureNow(
       const res = await apiFetch(
         `/api/plants/${plantId}/capture?since=${encodeURIComponent(requestedAt)}`
       );
-      if (res.ok && (await res.json()).ready) break;
+      if (!res.ok) continue;
+
+      const data = (await res.json()) as { ready: boolean; stage?: string };
+      if (data.ready) {
+        console.info(`[진단] 사진 받기까지 ${((performance.now() - started) / 1000).toFixed(1)}s`);
+        return requestedAt;
+      }
+      if (data.stage === "sent" || data.stage === "shooting") onStage(data.stage);
     } catch {
       // 한 번 못 물어봐도 다음 차례에 다시 본다
     }
   }
 
+  console.info("[진단] 60초 안에 새 사진이 오지 않아 마지막 사진으로 진단합니다");
   return requestedAt;
 }
 
@@ -130,8 +142,8 @@ export default function DiagnoseFlow() {
   const [question, setQuestion] = useState<DiagnosisQuestion | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  // 기기가 지금 사진을 찍는 중인지
-  const [capturing, setCapturing] = useState(false);
+  // 기기 촬영 단계. null 이면 기다리는 중이 아니다
+  const [stage, setStage] = useState<CaptureStage | null>(null);
   // 촬영을 요청한 시각. 다시 시도할 때도 같은 시각으로 진단한다
   const [requestedAt, setRequestedAt] = useState<string | null>(null);
 
@@ -146,16 +158,20 @@ export default function DiagnoseFlow() {
       try {
         const at = await captureNow(
           plantId,
-          () => {
-            if (alive) setCapturing(true);
+          (next) => {
+            if (alive) setStage(next);
           },
           () => alive
         );
         if (!alive) return;
-        setCapturing(false);
+        setStage(null);
         setRequestedAt(at);
 
+        const started = performance.now();
         const data = await postDiagnose(plantId, [], at);
+        if (data.done) {
+          console.info(`[진단] AI 판단 ${((performance.now() - started) / 1000).toFixed(1)}s`);
+        }
         if (!alive) return;
         if (handOff(router, plantId, data, [])) return;
         if (data.question) setQuestion(data.question);
@@ -253,13 +269,15 @@ export default function DiagnoseFlow() {
         <Loading
           className="mt-8"
           label={
-            capturing
-              ? "기기가 사진을 찍는 중... (최대 1분)"
+            stage === "sent"
+              ? "요청 전달됨 · 기기가 확인하는 중..."
+              : stage === "shooting"
+              ? "기기가 사진을 찍는 중..."
               : concluding
               ? "원인을 정리하는 중..."
               : asking
                 ? "질문을 고르는 중..."
-                : "사진과 센서 기록을 살펴보는 중..."
+                : "AI가 사진과 센서 기록으로 판단하는 중..."
           }
         />
       )}

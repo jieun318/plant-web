@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isDeviceOnline, requestCapture } from "@/lib/capture";
+import { ackedSince, isDeviceOnline, requestCapture } from "@/lib/capture";
 import { getUserId, supabaseServer } from "@/lib/supabase-server";
 
 const UNAUTHORIZED = NextResponse.json(
@@ -62,7 +62,7 @@ export async function POST(req: NextRequest, ctx: RouteContext<"/api/plants/[id]
 
 /**
  * GET /api/plants/[id]/capture?since=<ISO> — 그 시각 이후에 새 사진이 올라왔는지
- * 응답: { ready: true | false }
+ * 응답: { ready, stage }  stage: sent 요청 전달됨 / shooting 기기가 찍는 중 / ready 사진 옴
  */
 export async function GET(req: NextRequest, ctx: RouteContext<"/api/plants/[id]/capture">) {
   try {
@@ -80,15 +80,22 @@ export async function GET(req: NextRequest, ctx: RouteContext<"/api/plants/[id]/
     }
 
     // captured_at 은 파이 시계라 어긋날 수 있다. 서버 시각인 created_at 으로 비교한다
-    const { data } = await supabaseServer
-      .from("plant_snapshots")
-      .select("id")
-      .eq("plant_id", id)
-      .gte("created_at", since.toISOString())
-      .limit(1)
-      .maybeSingle();
+    const [{ data: shot }, { data: device }] = await Promise.all([
+      supabaseServer
+        .from("plant_snapshots")
+        .select("id")
+        .eq("plant_id", id)
+        .gte("created_at", since.toISOString())
+        .limit(1)
+        .maybeSingle(),
+      supabaseServer.from("devices").select("id").eq("plant_id", id).maybeSingle(),
+    ]);
 
-    return NextResponse.json({ ready: Boolean(data) });
+    if (shot) return NextResponse.json({ ready: true, stage: "ready" });
+
+    // 파이가 요청을 알아챘으면 "촬영 중", 아니면 "요청 전달됨"
+    const acked = device ? await ackedSince(device.id, since.getTime()) : false;
+    return NextResponse.json({ ready: false, stage: acked ? "shooting" : "sent" });
   } catch (e) {
     console.error("[capture:status]", e);
     return NextResponse.json({ error: "확인하지 못했습니다." }, { status: 500 });
