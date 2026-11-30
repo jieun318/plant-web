@@ -207,6 +207,16 @@ export type Device = {
   created_at: string;
 };
 
+/** GET /api/devices — 식물 추가 1단계에서 "기기 카메라로 찍기" 로 고를 수 있는 내 기기 */
+export type DeviceOption = {
+  id: string;
+  name: string;
+  /** 지금 이 기기가 지켜보는 식물. 고를 때 어느 기기인지 알아보게 */
+  plantName: string | null;
+  /** 최근 30초 안에 서버에 왔는지 */
+  online: boolean;
+};
+
 // DB: sensor_readings 테이블
 // DHT11 이라 정수로 들어온다.
 export type SensorReading = {

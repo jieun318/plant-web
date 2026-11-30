@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState, type ChangeEvent } from "react";
+import DeviceShooter from "@/components/DeviceShooter";
 import { buttonClass } from "@/components/ui/Button";
 import ErrorMessage from "@/components/ui/ErrorMessage";
 import { apiFetch } from "@/lib/api";
@@ -17,6 +18,8 @@ type Props = {
    * 그때는 브라우저에 담아둔 결과를 다음 화면이 읽는다.
    */
   to?: (identificationId: string | null) => string;
+  /** 연결해 둔 관찰 기기로 찍는 버튼을 함께 보인다. 식물 추가 1단계에서만 쓴다 */
+  deviceCapture?: boolean;
 };
 
 /**
@@ -37,7 +40,11 @@ async function identify(form: FormData): Promise<Response> {
 
 const toResult = (id: string | null) => (id ? `/result?id=${id}` : "/result");
 
-export default function PhotoUpload({ variant = "dropzone", to = toResult }: Props) {
+export default function PhotoUpload({
+  variant = "dropzone",
+  to = toResult,
+  deviceCapture = false,
+}: Props) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -157,6 +164,8 @@ export default function PhotoUpload({ variant = "dropzone", to = toResult }: Pro
           {picker}
           {shooter}
         </div>
+
+        {deviceCapture && <DeviceShooter onPhoto={handle} disabled={loading} />}
       </div>
 
       {error && <ErrorMessage className="mt-4">{error}</ErrorMessage>}

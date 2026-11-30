@@ -79,7 +79,7 @@ export default function NewPlantFlow() {
 function StepPhoto() {
   return (
     <div className="mt-8 grid items-start gap-7 md:grid-cols-2">
-      <PhotoUpload to={(id) => (id ? `/plants/new?id=${id}` : "/plants/new?id=")} />
+      <PhotoUpload deviceCapture to={(id) => (id ? `/plants/new?id=${id}` : "/plants/new?id=")} />
 
       <section>
         <SectionHeader title="왜 먼저 알아봐야 하나요" />

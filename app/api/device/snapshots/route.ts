@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { clearCapture } from "@/lib/capture";
+import { clearCapture, findRegisterRequest, saveRegisterPhoto } from "@/lib/capture";
 import { authenticateDevice, cleanMeasuredAt } from "@/lib/device";
 import { imageMimeType, withImageType } from "@/lib/image";
 import { removePhotos, supabaseServer, uploadPhoto } from "@/lib/supabase-server";
@@ -44,6 +44,15 @@ export async function POST(req: NextRequest) {
 
     if (raw.size > MAX_SIZE) {
       return NextResponse.json({ error: "4MB 이하 사진만 올릴 수 있습니다." }, { status: 400 });
+    }
+
+    // 식물 추가 1단계에서 "기기 카메라로 찍기" 로 요청한 사진이면 등록용이다.
+    // 지금 연결된 식물의 관찰 사진(plant_snapshots)으로 남기지 않고 임시 자리에 둔다.
+    // 파이는 용도를 모르고 평소처럼 올린다. 여기서 가른다.
+    const registerId = await findRegisterRequest(device.id, capturedAt);
+    if (registerId) {
+      await saveRegisterPhoto(device.id, registerId, withImageType(raw, mime));
+      return NextResponse.json({ ok: true, register: true }, { status: 201 });
     }
 
     // 네트워크가 끊겼다 다시 보낸 사진. 기록이 이미 있으면 올리지 않는다.
